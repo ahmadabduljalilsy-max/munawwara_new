@@ -42,6 +42,7 @@ export interface Worker {
   assignedBusOperationalNumber?: string;
   assignedBusPlateNumber?: string;
   previousBuses?: string;
+  fleetSerialNumber?: string;
   workHistory?: WorkerPreviousWork[];
   notes: string;
   createdAt?: any;

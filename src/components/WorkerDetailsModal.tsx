@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
@@ -12,11 +12,14 @@ import {
   Building2,
   MapPin,
   Briefcase,
-  History
+  History,
+  PhoneCall,
+  MessageCircle,
+  ChevronDown,
+  MoreHorizontal
 } from 'lucide-react';
 import { Worker } from '../types';
-import { differenceInDays, parseISO, formatDistanceStrict } from 'date-fns';
-import { ar } from 'date-fns/locale';
+import { differenceInDays, parseISO } from 'date-fns';
 import { normalizeBusLocation } from '../lib/locationUtils';
 import { useQuery } from '@tanstack/react-query';
 import { fetchWorkerDetails, queryKeys } from '../lib/firestoreQueries';
@@ -67,6 +70,23 @@ const sanitizeLabel = (val?: string) => {
   return (val || '').replace(/(?:^|\s)أسد(?:\s|$)/g, ' ').trim();
 };
 
+const cleanSaudiPhone = (phone?: string) => {
+  if (!phone) return '';
+  const digits = phone.replace(/[^0-9]/g, '');
+  if (digits.startsWith('00966')) return digits.slice(2);
+  if (digits.startsWith('966')) return digits;
+  if (digits.startsWith('05')) return '966' + digits.slice(1);
+  if (digits.startsWith('5')) return '966' + digits;
+  return digits;
+};
+
+const formatDaysArabic = (days: number) => {
+  if (days === 1) return 'يوم واحد';
+  if (days === 2) return 'يومان';
+  if (days >= 3 && days <= 10) return `${days} أيام`;
+  return `${days} يوماً`;
+};
+
 export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
   worker,
   isOpen,
@@ -77,6 +97,10 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
   onDelete
 }) => {
   const [copiedField, setCopiedField] = useState<'mobile' | 'iqama' | null>(null);
+  const [isPrevBusesOpen, setIsPrevBusesOpen] = useState(false);
+  const [isWorkHistoryOpen, setIsWorkHistoryOpen] = useState(false);
+  const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
 
   const { data: fullWorker } = useQuery({
     queryKey: queryKeys.workerDetail(worker?.id || ''),
@@ -88,13 +112,35 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
   const activeWorker = fullWorker || worker;
 
   useEffect(() => {
+    setIsPrevBusesOpen(false);
+    setIsWorkHistoryOpen(false);
+    setIsMoreMenuOpen(false);
+    setCopiedField(null);
+  }, [isOpen, worker?.id]);
+
+  useEffect(() => {
     if (!isOpen) return;
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (isMoreMenuOpen) {
+          setIsMoreMenuOpen(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    const handleClickOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setIsMoreMenuOpen(false);
+      }
     };
     window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [isOpen, onClose]);
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      window.removeEventListener('keydown', handleEsc);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [isOpen, isMoreMenuOpen, onClose]);
 
   if (!activeWorker) return null;
 
@@ -109,17 +155,6 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
       return days > 0 ? days : 0;
     } catch {
       return 0;
-    }
-  };
-
-  const calculateFriendlyDuration = (start: string, end: string) => {
-    try {
-      if (!start) return '';
-      const startDate = parseISO(start);
-      const endDate = end ? parseISO(end) : parseISO(today);
-      return formatDistanceStrict(endDate, startDate, { locale: ar });
-    } catch {
-      return '';
     }
   };
 
@@ -147,13 +182,16 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
   const displayName = formatWorkerName(activeWorker.name);
   const iqamaVal = activeWorker.iqamaNumber || activeWorker.nationalId || '';
   const totalDays = calculateDays(activeWorker.startDate, activeWorker.endDate);
-  const friendlyDuration = activeWorker.startDate ? calculateFriendlyDuration(activeWorker.startDate, activeWorker.endDate) : '';
+  const startFormatted = formatDateUnified(activeWorker.startDate);
+  const endFormatted = activeWorker.endDate ? formatDateUnified(activeWorker.endDate) : '';
+  const cleanPhone = cleanSaudiPhone(activeWorker.mobileNumber);
   const categoryValue = sanitizeLabel(activeWorker.clientName);
   const companyValue = sanitizeLabel(activeWorker.recruitmentCompany);
   const workplaceValue = sanitizeLabel(normalizeBusLocation(activeWorker.workplace));
   const previousBusesList = activeWorker.previousBuses
     ? activeWorker.previousBuses.split(/[\s,،\-]+/).map(s => s.trim()).filter(Boolean)
     : [];
+  const workHistoryList = activeWorker.workHistory || [];
 
   return (
     <AnimatePresence>
@@ -185,22 +223,26 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
                   <h3 className="text-xl font-bold text-text-main leading-snug">
                     {displayName}
                   </h3>
-                  {isTerminated && (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-xl text-xs font-bold bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800">
-                      عقد منتهٍ
-                    </span>
-                  )}
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-xl text-xs font-bold border ${
+                      isTerminated
+                        ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
+                        : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                    }`}
+                  >
+                    {isTerminated ? 'منتهي' : 'يعمل حالياً'}
+                  </span>
                   {isExpiringSoon && (
                     <span className="inline-flex items-center px-2.5 py-0.5 rounded-xl text-xs font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
                       ينتهي خلال {daysRemaining === 0 ? 'اليوم' : `${daysRemaining} يوم`}
                     </span>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-text-muted tabular-nums">
-                  {activeWorker.workerNumber && <span>الرقم الوظيفي: {activeWorker.workerNumber}</span>}
-                  {activeWorker.workerNumber && iqamaVal && <span aria-hidden="true">·</span>}
-                  {iqamaVal && <span>الإقامة: {iqamaVal}</span>}
-                </div>
+                {activeWorker.workerNumber && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-text-muted tabular-nums">
+                    <span>الرقم الوظيفي: {activeWorker.workerNumber}</span>
+                  </div>
+                )}
               </div>
 
               <button
@@ -234,7 +276,7 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
 
               {/* Primary Details Card */}
               <section className="bg-surface border border-border rounded-2xl shadow-xs divide-y divide-border">
-                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-bold text-text-muted">رقم الجوال</p>
                     <p className="text-sm font-bold text-text-main tabular-nums mt-0.5" dir="ltr">
@@ -242,14 +284,34 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
                     </p>
                   </div>
                   {activeWorker.mobileNumber && (
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(activeWorker.mobileNumber, 'mobile')}
-                      className="min-h-[44px] px-3 inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:bg-primary-light rounded-xl transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
-                    >
-                      {copiedField === 'mobile' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-                      <span>{copiedField === 'mobile' ? 'تم النسخ' : 'نسخ'}</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <a
+                        href={`tel:${activeWorker.mobileNumber}`}
+                        className="min-h-[38px] px-2.5 inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 rounded-xl transition-colors"
+                      >
+                        <PhoneCall className="w-3.5 h-3.5" />
+                        <span>اتصال</span>
+                      </a>
+                      {cleanPhone && (
+                        <a
+                          href={`https://wa.me/${cleanPhone}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[38px] px-2.5 inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 rounded-xl transition-colors"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>واتساب</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(activeWorker.mobileNumber, 'mobile')}
+                        className="min-h-[38px] px-2.5 inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:bg-primary-light rounded-xl transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+                      >
+                        {copiedField === 'mobile' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedField === 'mobile' ? 'تم النسخ' : 'نسخ'}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -306,9 +368,23 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
                           <span>حافلة {activeWorker.assignedBusOperationalNumber}</span>
                         </span>
                       ) : (
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-xl text-xs font-bold bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800">
-                          بدون حافلة
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-xl text-xs font-bold bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800">
+                            بدون حافلة
+                          </span>
+                          {canEdit && onEdit && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onEdit(activeWorker);
+                              }}
+                              className="px-2.5 py-1 rounded-xl text-xs font-bold bg-primary hover:bg-primary-hover text-white transition-colors shadow-xs cursor-pointer"
+                            >
+                              تعيين حافلة
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -325,20 +401,23 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
                   <div>
                     <p className="text-xs font-bold text-text-muted">تاريخ البدء</p>
                     <p className="text-sm font-bold text-text-main tabular-nums mt-0.5">
-                      {formatDateUnified(activeWorker.startDate) || '—'}
+                      {startFormatted || '—'}
                     </p>
                   </div>
                   <div>
                     <p className="text-xs font-bold text-text-muted">تاريخ الانتهاء</p>
                     <p className="text-sm font-bold text-text-main tabular-nums mt-0.5">
-                      {activeWorker.endDate ? formatDateUnified(activeWorker.endDate) : 'مستمر'}
+                      {endFormatted || 'مستمر'}
                     </p>
                   </div>
-                  {totalDays > 0 && (
-                    <div>
+                  {startFormatted && (
+                    <div className="col-span-2">
                       <p className="text-xs font-bold text-text-muted">مدة العمل</p>
                       <p className="text-sm font-bold text-text-main tabular-nums mt-0.5">
-                        {totalDays} يوم {friendlyDuration ? `(${friendlyDuration})` : ''}
+                        منذ {startFormatted}
+                        {totalDays > 0 ? ` · ${formatDaysArabic(totalDays)}` : ''}
+                        {' · '}
+                        {endFormatted ? `حتى ${endFormatted}` : 'مستمر'}
                       </p>
                     </div>
                   )}
@@ -353,79 +432,102 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
                 </div>
               </section>
 
-              {/* Previous Buses */}
-              <section className="bg-surface border border-border rounded-2xl shadow-xs p-4 space-y-2.5">
-                <div className="flex items-center gap-2 text-sm font-bold text-text-main">
-                  <BusIcon className="w-4 h-4 text-primary" />
-                  <h4>الحافلات السابقة</h4>
-                </div>
-                {previousBusesList.length > 0 ? (
-                  <div className="flex flex-wrap gap-2">
-                    {previousBusesList.map((busNum, idx) => (
-                      <span
-                        key={idx}
-                        className="px-2.5 py-1 rounded-xl bg-background border border-border text-xs font-bold text-text-main tabular-nums"
-                      >
-                        حافلة {busNum}
+              {/* Previous Buses (Collapsible, hidden if empty) */}
+              {previousBusesList.length > 0 && (
+                <section className="bg-surface border border-border rounded-2xl shadow-xs overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setIsPrevBusesOpen(prev => !prev)}
+                    aria-expanded={isPrevBusesOpen}
+                    className="w-full p-4 flex items-center justify-between gap-2 text-right hover:bg-background/60 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 text-sm font-bold text-text-main">
+                      <BusIcon className="w-4 h-4 text-primary" />
+                      <h4>الحافلات السابقة</h4>
+                      <span className="px-2 py-0.5 rounded-lg bg-background border border-border text-xs font-bold text-text-muted tabular-nums">
+                        {previousBusesList.length}
                       </span>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-text-muted">لا توجد حافلات سابقة مسجلة.</p>
-                )}
-              </section>
-
-              {/* Work History */}
-              <section className="bg-surface border border-border rounded-2xl shadow-xs p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-sm font-bold text-text-main">
-                    <History className="w-4 h-4 text-primary" />
-                    <h4>أرشيف الأعمال السابقة</h4>
-                  </div>
-                  {activeWorker.workHistory && activeWorker.workHistory.length > 0 && (
-                    <span className="text-xs font-bold text-text-muted tabular-nums">
-                      {activeWorker.workHistory.length} سجل
-                    </span>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-text-muted transition-transform duration-200 ${
+                        isPrevBusesOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                  {isPrevBusesOpen && (
+                    <div className="px-4 pb-4 pt-1 border-t border-border/60 flex flex-wrap gap-2">
+                      {previousBusesList.map((busNum, idx) => (
+                        <span
+                          key={idx}
+                          className="px-2.5 py-1 rounded-xl bg-background border border-border text-xs font-bold text-text-main tabular-nums"
+                        >
+                          حافلة {busNum}
+                        </span>
+                      ))}
+                    </div>
                   )}
-                </div>
+                </section>
+              )}
 
-                {activeWorker.workHistory && activeWorker.workHistory.length > 0 ? (
-                  <div className="divide-y divide-border">
-                    {activeWorker.workHistory.map((item, index) => {
-                      const itemDays = item.startDate ? calculateDays(item.startDate, item.endDate) : 0;
-                      const projectTitle = sanitizeLabel(item.clientOrProject);
-                      return (
-                        <div key={item.id || index} className="py-3 first:pt-1 last:pb-1 space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-sm font-bold text-text-main">
-                              {projectTitle || 'مشروع سابق'}
-                            </span>
-                            {itemDays > 0 && (
-                              <span className="text-xs text-text-muted tabular-nums">{itemDays} يوم</span>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted tabular-nums">
-                            {item.role && <span>{item.role}</span>}
-                            {item.role && item.workplace && <span aria-hidden="true">·</span>}
-                            {item.workplace && <span>{item.workplace}</span>}
-                            {(item.role || item.workplace) && (item.startDate || item.endDate) && <span aria-hidden="true">·</span>}
-                            {(item.startDate || item.endDate) && (
-                              <span>
-                                {formatDateUnified(item.startDate) || '—'} إلى {item.endDate ? formatDateUnified(item.endDate) : 'مستمر'}
+              {/* Work History (Collapsible, hidden if empty) */}
+              {workHistoryList.length > 0 && (
+                <section className="bg-surface border border-border rounded-2xl shadow-xs overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setIsWorkHistoryOpen(prev => !prev)}
+                    aria-expanded={isWorkHistoryOpen}
+                    className="w-full p-4 flex items-center justify-between gap-2 text-right hover:bg-background/60 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 text-sm font-bold text-text-main">
+                      <History className="w-4 h-4 text-primary" />
+                      <h4>أرشيف الأعمال السابقة</h4>
+                      <span className="px-2 py-0.5 rounded-lg bg-background border border-border text-xs font-bold text-text-muted tabular-nums">
+                        {workHistoryList.length}
+                      </span>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-text-muted transition-transform duration-200 ${
+                        isWorkHistoryOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {isWorkHistoryOpen && (
+                    <div className="px-4 pb-4 pt-1 border-t border-border/60 divide-y divide-border">
+                      {workHistoryList.map((item, index) => {
+                        const itemDays = item.startDate ? calculateDays(item.startDate, item.endDate) : 0;
+                        const projectTitle = sanitizeLabel(item.clientOrProject);
+                        return (
+                          <div key={item.id || index} className="py-3 first:pt-2 last:pb-1 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-bold text-text-main">
+                                {projectTitle || 'مشروع سابق'}
                               </span>
+                              {itemDays > 0 && (
+                                <span className="text-xs text-text-muted tabular-nums">{itemDays} يوم</span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted tabular-nums">
+                              {item.role && <span>{item.role}</span>}
+                              {item.role && item.workplace && <span aria-hidden="true">·</span>}
+                              {item.workplace && <span>{item.workplace}</span>}
+                              {(item.role || item.workplace) && (item.startDate || item.endDate) && <span aria-hidden="true">·</span>}
+                              {(item.startDate || item.endDate) && (
+                                <span>
+                                  {formatDateUnified(item.startDate) || '—'} إلى {item.endDate ? formatDateUnified(item.endDate) : 'مستمر'}
+                                </span>
+                              )}
+                            </div>
+                            {item.notes && (
+                              <p className="text-xs text-text-muted mt-1">{item.notes}</p>
                             )}
                           </div>
-                          {item.notes && (
-                            <p className="text-xs text-text-muted mt-1">{item.notes}</p>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="text-xs text-text-muted">لا توجد أعمال سابقة مسجلة في الملف.</p>
-                )}
-              </section>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
 
               {/* Notes */}
               {activeWorker.notes && (
@@ -455,17 +557,33 @@ export const WorkerDetailsModal: React.FC<WorkerDetailsModalProps> = ({
                   </button>
                 )}
                 {isAdmin && onDelete && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onDelete(activeWorker);
-                    }}
-                    className="min-h-[44px] px-4 inline-flex items-center gap-2 bg-surface border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl text-xs font-bold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>حذف</span>
-                  </button>
+                  <div className="relative" ref={moreMenuRef}>
+                    <button
+                      type="button"
+                      onClick={() => setIsMoreMenuOpen(prev => !prev)}
+                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center bg-surface border border-border text-text-muted hover:text-text-main hover:bg-background rounded-xl transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+                      aria-label="المزيد من الإجراءات"
+                      aria-expanded={isMoreMenuOpen}
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                    </button>
+                    {isMoreMenuOpen && (
+                      <div className="absolute bottom-full mb-2 right-0 min-w-[140px] bg-surface border border-border rounded-xl shadow-lg p-1.5 z-20">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMoreMenuOpen(false);
+                            onClose();
+                            onDelete(activeWorker);
+                          }}
+                          className="w-full px-3 py-2 inline-flex items-center gap-2 text-xs font-bold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>حذف</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 

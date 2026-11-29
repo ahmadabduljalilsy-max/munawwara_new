@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, 
@@ -23,13 +23,16 @@ import {
   Sparkles,
   Hash,
   Search,
-  Users,
-  RefreshCw,
-  MapPin
+  MapPin,
+  ChevronDown,
+  Globe,
+  Loader2,
+  Check
 } from 'lucide-react';
 import { Worker, Bus, WorkerPreviousWork, CompanyDriver } from '../types';
 import { isSchoolTransportLocation } from '../lib/driverUtils';
 import { normalizeBusLocation } from '../lib/locationUtils';
+import { useAuth } from '../lib/AuthContext';
 
 interface WorkerFormProps {
   worker: Worker | null;
@@ -40,9 +43,134 @@ interface WorkerFormProps {
     workerData: Omit<Worker, 'id'>,
     targetWorkerId?: string,
     busReassignment?: { replacedBusLocation?: string }
-  ) => void;
+  ) => Promise<void> | void;
   onClose: () => void;
 }
+
+type WorkerFormTab = 'basic' | 'work' | 'bus' | 'archive';
+
+const NATIONALITY_OPTIONS = [
+  'غير سعودي',
+  'السعودية',
+  'مصر',
+  'اليمن',
+  'باكستان',
+  'الهند',
+  'بنغلاديش',
+  'السودان',
+  'الأردن',
+  'سوريا',
+  'الفلبين',
+  'نيبال'
+];
+
+const isSaudiNationality = (nat?: string) => {
+  const clean = (nat || '').trim();
+  return clean === 'السعودية' || clean === 'سعودي' || clean === 'سعودية';
+};
+
+const toWesternDigits = (val: string) =>
+  val.replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 1632));
+
+const normalizeDateToISO = (dateStr?: string) => {
+  if (!dateStr) return '';
+  const trimmed = toWesternDigits(String(dateStr)).trim();
+  if (!trimmed) return '';
+  const ymdMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (ymdMatch) {
+    const [, y, m, d] = ymdMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+  const dmyMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmyMatch) {
+    const [, d, m, y] = dmyMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+  return trimmed;
+};
+
+const isValidISODate = (val: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const [y, m, d] = val.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+};
+
+const normalizeSaudiMobile = (raw: string) => {
+  let digits = toWesternDigits(raw).replace(/[^0-9]/g, '');
+  if (digits.startsWith('00966')) digits = digits.slice(5);
+  else if (digits.startsWith('966') && digits.length >= 12) digits = digits.slice(3);
+  if (digits.startsWith('5')) digits = `0${digits}`;
+  return digits.slice(0, 10);
+};
+
+interface DateFieldProps {
+  name?: string;
+  value: string;
+  onChange: (isoValue: string) => void;
+  placeholder?: string;
+  hasError?: boolean;
+  isAutoFilled?: boolean;
+}
+
+const DateFieldYYYYMMDD: React.FC<DateFieldProps> = ({
+  name,
+  value,
+  onChange,
+  placeholder = 'YYYY-MM-DD',
+  hasError = false,
+  isAutoFilled = false
+}) => {
+  const pickerValue = isValidISODate(value) ? value : '';
+  return (
+    <div
+      dir="ltr"
+      className={`relative flex items-center w-full border rounded-xl overflow-hidden transition-all ${
+        hasError
+          ? 'border-red-400 bg-red-50/40 dark:bg-red-950/20 focus-within:ring-2 focus-within:ring-red-400/20'
+          : isAutoFilled
+          ? 'border-indigo-300 dark:border-indigo-700 bg-indigo-50/60 dark:bg-indigo-950/30 focus-within:ring-2 focus-within:ring-indigo-500/20'
+          : 'border-border bg-background focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20'
+      }`}
+    >
+      <input
+        type="text"
+        name={name}
+        dir="ltr"
+        inputMode="numeric"
+        maxLength={10}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => {
+          const clean = toWesternDigits(e.target.value).replace(/[^\d-]/g, '');
+          onChange(clean);
+        }}
+        onBlur={() => {
+          if (value) {
+            const normalized = normalizeDateToISO(value);
+            if (normalized !== value) onChange(normalized);
+          }
+        }}
+        className="flex-1 bg-transparent px-3.5 py-2.5 text-sm font-mono font-bold text-text-main outline-none text-left min-w-0"
+      />
+      <label
+        className="relative px-3 py-2.5 border-l border-border/70 text-text-muted hover:text-primary hover:bg-slate-100/70 dark:hover:bg-slate-800/70 cursor-pointer flex items-center justify-center shrink-0 transition-colors"
+        title="اختيار التاريخ من التقويم"
+      >
+        <Calendar className="w-4 h-4" />
+        <input
+          type="date"
+          lang="en-CA"
+          dir="ltr"
+          tabIndex={-1}
+          value={pickerValue}
+          onChange={(e) => onChange(e.target.value)}
+          className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
+        />
+      </label>
+    </div>
+  );
+};
 
 export const WorkerForm: React.FC<WorkerFormProps> = ({ 
   worker, 
@@ -52,6 +180,11 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
   onSave, 
   onClose 
 }) => {
+  const { profile } = useAuth();
+  const canAccessSalaries = profile?.role === 'admin';
+
+  const [activeTab, setActiveTab] = useState<WorkerFormTab>('basic');
+  const [nationality, setNationality] = useState<string>('غير سعودي');
   const [formData, setFormData] = useState<Omit<Worker, 'id'>>({
     workerNumber: '',
     name: '',
@@ -68,9 +201,15 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
     assignedBusOperationalNumber: '',
     assignedBusPlateNumber: '',
     previousBuses: '',
+    fleetSerialNumber: '',
     workHistory: [],
     notes: ''
   });
+
+  const initialSnapshotRef = useRef<string>('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showDiscardModal, setShowDiscardModal] = useState(false);
 
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [pendingSaveData, setPendingSaveData] = useState<Omit<Worker, 'id'> | null>(null);
@@ -84,6 +223,15 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
   useEffect(() => {
     setActiveWorkerToUpdate(worker);
   }, [worker]);
+
+  // Bus searchable selector state
+  const [busSearch, setBusSearch] = useState('');
+
+  // Collapsible Work History section (collapsed by default)
+  const [isArchiveOpen, setIsArchiveOpen] = useState(false);
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+  const [historyFormError, setHistoryFormError] = useState<string | null>(null);
+  const [confirmDeleteHistoryId, setConfirmDeleteHistoryId] = useState<string | null>(null);
 
   // State for adding/editing a historical work record
   const [isAddingHistory, setIsAddingHistory] = useState(false);
@@ -102,6 +250,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
   const [selectedDriverId, setSelectedDriverId] = useState('');
   const [importedDriver, setImportedDriver] = useState<CompanyDriver | null>(null);
   const [importMessage, setImportMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [autoFilledFields, setAutoFilledFields] = useState<Set<string>>(new Set());
 
   const handleFetchDriverData = (overrideDriver?: CompanyDriver) => {
     let target = overrideDriver;
@@ -169,8 +318,10 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       defaultClient = target.workplace || 'نقل عمال';
     }
 
-    const newIqama = target.iqamaNumber ? target.iqamaNumber.trim() : '';
-    const newBorder = target.borderNumber ? target.borderNumber.trim() : '';
+    const newIqama = target.iqamaNumber ? toWesternDigits(target.iqamaNumber.trim()) : '';
+    const newBorder = target.borderNumber ? toWesternDigits(target.borderNumber.trim()) : '';
+    const normalizedMobile = target.mobileNumber ? normalizeSaudiMobile(target.mobileNumber) : '';
+    const driverNationality = (target.nationality || '').trim();
 
     // Check if this driver already has a record in allWorkers by Iqama or Border number
     const existingWorkerMatch = allWorkers.find(w => {
@@ -182,13 +333,28 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       );
     });
 
+    const filledKeys = new Set<string>();
+
     if (existingWorkerMatch) {
       setActiveWorkerToUpdate(existingWorkerMatch);
+      const nextNationality = driverNationality || (existingWorkerMatch as any).nationality || (existingWorkerMatch.nationalId && !existingWorkerMatch.iqamaNumber ? 'السعودية' : 'غير سعودي');
+      if (driverNationality) filledKeys.add('nationality');
+      if (target.fullName) filledKeys.add('name');
+      if (normalizedMobile) filledKeys.add('mobileNumber');
+      if (newIqama) filledKeys.add('iqamaNumber');
+      if (newBorder && isSaudiNationality(nextNationality)) filledKeys.add('nationalId');
+      if (defaultWorkplace) filledKeys.add('workplace');
+      if (defaultClient) filledKeys.add('clientName');
+      if (assignedBusOp || assignedBusId) filledKeys.add('assignedBusId');
+      if (!existingWorkerMatch.recruitmentCompany) filledKeys.add('recruitmentCompany');
+      if (!existingWorkerMatch.notes) filledKeys.add('notes');
+
+      setNationality(nextNationality);
       setFormData(prev => ({
         ...prev,
         workerNumber: existingWorkerMatch.workerNumber,
         name: target.fullName || existingWorkerMatch.name,
-        mobileNumber: target.mobileNumber || existingWorkerMatch.mobileNumber || prev.mobileNumber,
+        mobileNumber: normalizedMobile || normalizeSaudiMobile(existingWorkerMatch.mobileNumber || prev.mobileNumber),
         iqamaNumber: newIqama || existingWorkerMatch.iqamaNumber,
         nationalId: newBorder || existingWorkerMatch.nationalId || prev.nationalId,
         workplace: defaultWorkplace || existingWorkerMatch.workplace || prev.workplace,
@@ -197,25 +363,44 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
         assignedBusOperationalNumber: assignedBusOp || existingWorkerMatch.assignedBusOperationalNumber || prev.assignedBusOperationalNumber,
         assignedBusPlateNumber: assignedBusPlate || existingWorkerMatch.assignedBusPlateNumber || prev.assignedBusPlateNumber,
         recruitmentCompany: prev.recruitmentCompany || existingWorkerMatch.recruitmentCompany || (target.driverType === 'موسمي' ? 'موسم 1448 هـ' : 'سائقي أسطول الشركة المعتمدين'),
+        previousBuses: existingWorkerMatch.previousBuses || prev.previousBuses || '',
+        fleetSerialNumber: target.serialNumber ? String(target.serialNumber) : (existingWorkerMatch.fleetSerialNumber || prev.fleetSerialNumber || ''),
         workHistory: existingWorkerMatch.workHistory || prev.workHistory || [],
         notes: existingWorkerMatch.notes || prev.notes || `سائق معتمد بالأسطول رقم متسلسل #${target.serialNumber || ''}`
       }));
 
+      setAutoFilledFields(filledKeys);
+      setFieldErrors({});
       setSelectedSerialInput(String(target.serialNumber || ''));
       setSelectedDriverId(target.id);
       setImportedDriver(target);
       setImportMessage({
         type: 'success',
-        text: `تم بنجاح جلب بيانات السائق "${target.fullName}". العامل مسجل بالفعل برقم العامل (#${existingWorkerMatch.workerNumber})، تم ربطه بملفه ويمكنك إكمال تعديل كافة البيانات ثم الحفظ.`
+        text: `تمت تعبئة ${filledKeys.size} حقول — تم ربط السائق "${target.fullName}" بملفه الحالي (#${existingWorkerMatch.workerNumber}).`
       });
       return;
     }
 
     setActiveWorkerToUpdate(null);
+    const nextNationality = driverNationality || (nationality !== 'غير سعودي' ? nationality : 'غير سعودي');
+    if (driverNationality) {
+      setNationality(driverNationality);
+      filledKeys.add('nationality');
+    }
+    if (target.fullName) filledKeys.add('name');
+    if (normalizedMobile) filledKeys.add('mobileNumber');
+    if (newIqama) filledKeys.add('iqamaNumber');
+    if (newBorder && isSaudiNationality(nextNationality)) filledKeys.add('nationalId');
+    if (defaultWorkplace) filledKeys.add('workplace');
+    if (defaultClient) filledKeys.add('clientName');
+    if (assignedBusOp || assignedBusId) filledKeys.add('assignedBusId');
+    filledKeys.add('recruitmentCompany');
+    filledKeys.add('notes');
+
     setFormData(prev => ({
       ...prev,
       name: target.fullName,
-      mobileNumber: target.mobileNumber || prev.mobileNumber,
+      mobileNumber: normalizedMobile || prev.mobileNumber,
       iqamaNumber: newIqama,
       nationalId: newBorder || prev.nationalId,
       workplace: defaultWorkplace || prev.workplace,
@@ -224,56 +409,98 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       assignedBusOperationalNumber: assignedBusOp || prev.assignedBusOperationalNumber,
       assignedBusPlateNumber: assignedBusPlate || prev.assignedBusPlateNumber,
       recruitmentCompany: prev.recruitmentCompany || (target.driverType === 'موسمي' ? 'موسم 1448 هـ' : 'سائقي أسطول الشركة المعتمدين'),
+      fleetSerialNumber: target.serialNumber ? String(target.serialNumber) : (prev.fleetSerialNumber || ''),
       notes: prev.notes 
         ? `${prev.notes}\n[تم جلب البيانات من سائق الأسطول رقم متسلسل #${target.serialNumber || ''}]` 
         : `سائق معتمد بالأسطول رقم متسلسل #${target.serialNumber || ''}`
     }));
 
+    setAutoFilledFields(filledKeys);
+    setFieldErrors({});
     setSelectedSerialInput(String(target.serialNumber || ''));
     setSelectedDriverId(target.id);
     setImportedDriver(target);
     setImportMessage({
       type: 'success',
-      text: `تم بنجاح جلب وتعبئة بيانات السائق: "${target.fullName}" (رقم متسلسل #${target.serialNumber || '—'}). يمكنك تعديل باقي البيانات ثم الحفظ.`
+      text: `تمت تعبئة ${filledKeys.size} حقول من سجل السائق "${target.fullName}" (رقم متسلسل #${target.serialNumber || '—'}).`
     });
   };
 
+  const initializedKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
+    const targetKey = worker ? `edit:${worker.id}` : 'new';
+    if (!worker && initializedKeyRef.current === 'new') {
+      return;
+    }
+    initializedKeyRef.current = targetKey;
+
+    setFieldErrors({});
+    setAutoFilledFields(new Set());
     if (worker) {
-      setFormData({
+      const inferredNationality =
+        (worker as any).nationality ||
+        (worker.nationalId && !worker.iqamaNumber ? 'السعودية' : 'غير سعودي');
+      const initialData: Omit<Worker, 'id'> = {
         workerNumber: worker.workerNumber,
         name: worker.name,
-        iqamaNumber: worker.iqamaNumber,
-        nationalId: worker.nationalId || '',
-        mobileNumber: worker.mobileNumber,
-        recruitmentCompany: worker.recruitmentCompany,
-        workplace: worker.workplace,
+        iqamaNumber: toWesternDigits(worker.iqamaNumber || ''),
+        nationalId: toWesternDigits(worker.nationalId || ''),
+        mobileNumber: normalizeSaudiMobile(worker.mobileNumber || ''),
+        recruitmentCompany: worker.recruitmentCompany || '',
+        workplace: worker.workplace || '',
         basicSalary: worker.basicSalary,
-        startDate: worker.startDate,
-        endDate: worker.endDate || '',
-        clientName: worker.clientName,
+        startDate: normalizeDateToISO(worker.startDate),
+        endDate: normalizeDateToISO(worker.endDate || ''),
+        clientName: worker.clientName || '',
         assignedBusId: worker.assignedBusId || '',
         assignedBusOperationalNumber: worker.assignedBusOperationalNumber || '',
         assignedBusPlateNumber: worker.assignedBusPlateNumber || '',
         previousBuses: worker.previousBuses || '',
+        fleetSerialNumber: worker.fleetSerialNumber || '',
         workHistory: worker.workHistory || [],
         notes: worker.notes || ''
-      });
+      };
+      setNationality(inferredNationality);
+      setFormData(initialData);
+      initialSnapshotRef.current = JSON.stringify({ ...initialData, nationality: inferredNationality });
     } else {
-      // Find the next available sequential integer worker number
       const numbers = allWorkers
         .map(w => parseInt(w.workerNumber, 10))
         .filter(num => !isNaN(num) && isFinite(num));
       const max = numbers.length > 0 ? Math.max(...numbers) : 0;
       const nextNum = (max + 1).toString();
-      
-      setFormData(prev => ({
-        ...prev,
+      const todayIso = new Date().toISOString().split('T')[0];
+      const initialData: Omit<Worker, 'id'> = {
         workerNumber: nextNum,
-        workHistory: []
-      }));
+        name: '',
+        iqamaNumber: '',
+        nationalId: '',
+        mobileNumber: '',
+        recruitmentCompany: '',
+        workplace: '',
+        basicSalary: undefined,
+        startDate: todayIso,
+        endDate: '',
+        clientName: '',
+        assignedBusId: '',
+        assignedBusOperationalNumber: '',
+        assignedBusPlateNumber: '',
+        previousBuses: '',
+        fleetSerialNumber: '',
+        workHistory: [],
+        notes: ''
+      };
+      setNationality('غير سعودي');
+      setFormData(initialData);
+      initialSnapshotRef.current = JSON.stringify({ ...initialData, nationality: 'غير سعودي' });
     }
   }, [worker, allWorkers]);
+
+  const isDirty = useMemo(() => {
+    if (!initialSnapshotRef.current) return false;
+    return JSON.stringify({ ...formData, nationality }) !== initialSnapshotRef.current;
+  }, [formData, nationality]);
 
   // Real-time check to prevent adding duplicate workers based on Iqama or National ID
   const duplicateWorker = React.useMemo(() => {
@@ -301,16 +528,17 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
     }) || null;
   }, [formData.iqamaNumber, formData.nationalId, allWorkers, worker, activeWorkerToUpdate]);
 
+
   // Handle adding or updating a work history item
   const handleSaveHistoryItem = (e: React.FormEvent) => {
     e.preventDefault();
     if (!historyItem.clientOrProject.trim()) {
-      alert('يرجى كتابة اسم العميل أو المشروع السابق (مثل: أمكور)');
+      setHistoryFormError('يرجى كتابة اسم العميل أو المشروع السابق (مثل: أمكور)');
       return;
     }
+    setHistoryFormError(null);
 
     if (editingHistoryId) {
-      // Update existing item
       setFormData(prev => ({
         ...prev,
         workHistory: (prev.workHistory || []).map(item => 
@@ -320,7 +548,6 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
         )
       }));
     } else {
-      // Add new item
       const newItem: WorkerPreviousWork = {
         ...historyItem,
         id: 'hist_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4)
@@ -331,7 +558,6 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       }));
     }
 
-    // Reset history item form
     setHistoryItem({
       clientOrProject: '',
       workplace: '',
@@ -348,28 +574,28 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
     setHistoryItem({
       clientOrProject: item.clientOrProject,
       workplace: item.workplace || '',
-      startDate: item.startDate || '',
-      endDate: item.endDate || '',
+      startDate: normalizeDateToISO(item.startDate || ''),
+      endDate: normalizeDateToISO(item.endDate || ''),
       role: item.role || '',
       notes: item.notes || ''
     });
     setEditingHistoryId(item.id);
     setIsAddingHistory(true);
+    setIsArchiveOpen(true);
   };
 
   const handleDeleteHistoryItem = (id: string) => {
-    if (confirm('هل أنت متأكد من حذف هذا السجل من أرشيف الأعمال السابقة؟')) {
-      setFormData(prev => ({
-        ...prev,
-        workHistory: (prev.workHistory || []).filter(item => item.id !== id)
-      }));
-    }
+    setFormData(prev => ({
+      ...prev,
+      workHistory: (prev.workHistory || []).filter(item => item.id !== id)
+    }));
+    setConfirmDeleteHistoryId(null);
   };
 
   // Archive current workplace/client into history with one click
   const handleArchiveCurrentWork = () => {
     if (!formData.clientName && !formData.workplace) {
-      alert('لا توجد بيانات حالية للعميل أو مكان العمل لأرشفتها.');
+      setArchiveNotice('لا توجد بيانات حالية للعميل أو مكان العمل لأرشفتها.');
       return;
     }
 
@@ -387,18 +613,75 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       ...prev,
       workHistory: [...(prev.workHistory || []), newItem]
     }));
-
-    alert(`تمت أرشفة المشروع "${newItem.clientOrProject}" بنجاح في سجل أعمال العامل.`);
+    setIsArchiveOpen(true);
+    setArchiveNotice(`تمت أرشفة "${newItem.clientOrProject}" في سجل الأعمال السابقة.`);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const validateForm = (): Record<string, string> => {
+    const errors: Record<string, string> = {};
+    const saudi = isSaudiNationality(nationality);
+    const cleanIqama = (formData.iqamaNumber || '').trim();
+    const cleanNatId = (formData.nationalId || '').trim();
+    const cleanMobile = (formData.mobileNumber || '').trim();
+
+    if (!formData.name.trim()) {
+      errors.name = 'اسم العامل الكامل مطلوب';
+    }
+
+    if (saudi) {
+      if (!cleanNatId) {
+        errors.nationalId = 'رقم الهوية الوطنية مطلوب للسعوديين';
+      } else if (!/^\d{10}$/.test(cleanNatId)) {
+        errors.nationalId = 'رقم الهوية الوطنية يجب أن يتكون من 10 أرقام';
+      }
+      if (cleanIqama && !/^\d{10}$/.test(cleanIqama)) {
+        errors.iqamaNumber = 'رقم الإقامة يجب أن يتكون من 10 أرقام';
+      }
+    } else {
+      if (!cleanIqama) {
+        errors.iqamaNumber = 'رقم الإقامة مطلوب (10 أرقام)';
+      } else if (!/^\d{10}$/.test(cleanIqama)) {
+        errors.iqamaNumber = 'رقم الإقامة يجب أن يتكون من 10 أرقام';
+      }
+    }
 
     if (duplicateWorker) {
-      alert(`عذراً، لا يمكن حفظ البيانات! رقم الإقامة/الهوية مسجل بالفعل للعامل "${duplicateWorker.name}" (رقم العامل: ${duplicateWorker.workerNumber}).`);
+      const msg = `مسجل مسبقاً للعامل "${duplicateWorker.name}" (#${duplicateWorker.workerNumber})`;
+      if (saudi && cleanNatId) errors.nationalId = msg;
+      else errors.iqamaNumber = msg;
+    }
+
+    if (cleanMobile && !/^05\d{8}$/.test(cleanMobile)) {
+      errors.mobileNumber = 'رقم الجوال يجب أن يبدأ بـ 05 ويتكون من 10 أرقام';
+    }
+
+    if (!formData.startDate.trim()) {
+      errors.startDate = 'تاريخ بداية العمل مطلوب';
+    } else if (!isValidISODate(formData.startDate.trim())) {
+      errors.startDate = 'يرجى إدخال التاريخ بصيغة YYYY-MM-DD';
+    }
+
+    if (formData.endDate.trim() && !isValidISODate(formData.endDate.trim())) {
+      errors.endDate = 'يرجى إدخال تاريخ الانتهاء بصيغة YYYY-MM-DD';
+    }
+
+    return errors;
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const errors = validateForm();
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      if (errors.name || errors.iqamaNumber || errors.nationalId || errors.mobileNumber) {
+        setActiveTab('basic');
+      } else if (errors.startDate || errors.endDate) {
+        setActiveTab('work');
+      }
       return;
     }
-    
+
+    setFieldErrors({});
     let finalNotes = formData.notes;
     let finalPreviousBuses = formData.previousBuses || '';
     const currentTarget = activeWorkerToUpdate || worker;
@@ -409,15 +692,12 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       (oldBusOp && oldBusOp !== (formData.assignedBusOperationalNumber || '').trim())
     );
     
-    // Check if we are editing an existing worker and the bus has changed
     if (isReassignment && currentTarget) {
       const today = new Date();
       const dateStr = today.toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' });
-      
       const historyHeader = "--- سجل الحافلات السابقة ---";
       let nextIndex = 1;
 
-      // Count existing entries to determine next number
       if (finalNotes && finalNotes.includes(historyHeader)) {
         const historyPart = finalNotes.split(historyHeader)[1];
         const matches = historyPart.match(/\d+-\s/g);
@@ -434,7 +714,6 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
         finalNotes = `${finalNotes}\n${logEntry}`;
       }
 
-      // Automatically append old bus to previousBuses field
       if (oldBusOp) {
         const existingList = finalPreviousBuses 
           ? finalPreviousBuses.split(/[\s,،\-]+/).map(item => item.trim()).filter(Boolean) 
@@ -446,8 +725,9 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       }
     }
 
-    const saveData: Omit<Worker, 'id'> = {
+    const saveData: Omit<Worker, 'id'> & { nationality?: string } = {
       ...formData,
+      nationality: nationality === 'غير سعودي' ? '' : nationality,
       notes: finalNotes,
       previousBuses: finalPreviousBuses,
       workHistory: formData.workHistory || []
@@ -461,7 +741,12 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       setReassignmentLocationError(null);
       setShowConfirmModal(true);
     } else {
-      onSave(saveData, activeTargetId);
+      try {
+        setIsSubmitting(true);
+        await onSave(saveData, activeTargetId);
+      } finally {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -489,7 +774,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
     );
   }, [buses, currentAssignedTarget]);
 
-  const handleConfirmSave = () => {
+  const handleConfirmSave = async () => {
     const finalLocation = replacedBusLocationChoice === '__custom__'
       ? customReplacedBusLocation.trim()
       : replacedBusLocationChoice.trim();
@@ -501,24 +786,102 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
 
     const activeTargetId = activeWorkerToUpdate?.id || worker?.id;
     if (pendingSaveData) {
-      onSave(pendingSaveData, activeTargetId, { replacedBusLocation: finalLocation });
+      try {
+        setIsSubmitting(true);
+        await onSave(pendingSaveData, activeTargetId, { replacedBusLocation: finalLocation });
+      } finally {
+        setIsSubmitting(false);
+      }
     }
     setShowConfirmModal(false);
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    
-    if (name === 'assignedBusId') {
-      const selectedBus = buses.find(b => b.id === value);
-      setFormData(prev => ({ 
-        ...prev, 
-        assignedBusId: value,
-        assignedBusPlateNumber: selectedBus ? selectedBus.plateNumber : ''
-      }));
-    } else {
-      setFormData(prev => ({ ...prev, [name]: value }));
+    let nextValue = value;
+
+    if (name === 'iqamaNumber' || name === 'nationalId') {
+      nextValue = toWesternDigits(value).replace(/\D/g, '').slice(0, 10);
+    } else if (name === 'mobileNumber') {
+      nextValue = normalizeSaudiMobile(value);
     }
+
+    setAutoFilledFields(prev => {
+      if (!prev.has(name)) return prev;
+      const next = new Set(prev);
+      next.delete(name);
+      return next;
+    });
+
+    setFieldErrors(prev => {
+      if (!prev[name]) return prev;
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+
+    setFormData(prev => ({ ...prev, [name]: nextValue }));
+  };
+
+  const handleAttemptClose = () => {
+    if (isSubmitting) return;
+    if (isDirty) {
+      setShowDiscardModal(true);
+    } else {
+      onClose();
+    }
+  };
+
+  const todayStr = new Date().toISOString().split('T')[0];
+  const activeWorkerIdForExclusion = activeWorkerToUpdate?.id || worker?.id;
+
+  const busAssigneeMap = useMemo(() => {
+    const map = new Map<string, Worker>();
+    allWorkers.forEach(w => {
+      if (activeWorkerIdForExclusion && w.id === activeWorkerIdForExclusion) return;
+      if (w.endDate && w.endDate < todayStr) return;
+      if (w.assignedBusId) map.set(w.assignedBusId, w);
+      if (w.assignedBusOperationalNumber) map.set(`op:${w.assignedBusOperationalNumber}`, w);
+    });
+    return map;
+  }, [allWorkers, activeWorkerIdForExclusion, todayStr]);
+
+  const filteredBuses = useMemo(() => {
+    const q = busSearch.trim().toLowerCase();
+    return buses.filter(b => {
+      if (!q) return true;
+      return (
+        (b.operationalNumber || '').toLowerCase().includes(q) ||
+        (b.plateNumber || '').toLowerCase().includes(q) ||
+        (b.technicalStatus || '').toLowerCase().includes(q) ||
+        (b.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [buses, busSearch]);
+
+  const previousBusesChips = useMemo(() => {
+    if (!formData.previousBuses) return [];
+    return formData.previousBuses
+      .split(/[\s,،\-]+/)
+      .map(s => s.trim())
+      .filter(Boolean);
+  }, [formData.previousBuses]);
+
+  const tabHasError = {
+    basic: Boolean(fieldErrors.name || fieldErrors.iqamaNumber || fieldErrors.nationalId || fieldErrors.mobileNumber || duplicateWorker),
+    work: Boolean(fieldErrors.startDate || fieldErrors.endDate),
+    bus: false,
+    archive: false
+  };
+
+  const getFieldHighlightClass = (fieldName: string, hasError?: boolean) => {
+    if (hasError) {
+      return 'border-red-400 bg-red-50/30 dark:bg-red-950/20 focus:ring-2 focus:ring-red-400/20';
+    }
+    if (autoFilledFields.has(fieldName)) {
+      return 'border-indigo-300 dark:border-indigo-700 bg-indigo-50/60 dark:bg-indigo-950/30 focus:ring-2 focus:ring-indigo-500/20';
+    }
+    return 'border-border bg-background focus:border-primary focus:ring-2 focus:ring-primary/20';
   };
 
   return (
@@ -529,702 +892,1106 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
         className="bg-surface w-full max-w-4xl max-h-[92vh] rounded-3xl overflow-hidden shadow-2xl border border-border flex flex-col"
         dir="rtl"
       >
-        {/* Header */}
-        <div className="bg-primary/10 p-6 text-primary border-b border-border flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3">
-             <div className="w-10 h-10 bg-primary/20 rounded-xl flex items-center justify-center text-primary">
-                <User className="w-6 h-6" />
+        {/* Header with fixed Worker Number badge */}
+        <div className="bg-primary/10 px-6 py-4 text-primary border-b border-border flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+             <div className="w-10 h-10 bg-primary/20 rounded-xl flex items-center justify-center text-primary shrink-0">
+                <User className="w-5 h-5" />
              </div>
-             <div>
-                <h2 className="text-xl font-black">{worker ? 'تعديل بيانات وملف العامل' : 'إضافة عامل جديد'}</h2>
+             <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg sm:text-xl font-black truncate">
+                    {(worker || activeWorkerToUpdate) ? 'تعديل بيانات وملف العامل' : 'إضافة عامل جديد'}
+                  </h2>
+                  {formData.workerNumber && (
+                    <span className="px-2.5 py-0.5 rounded-lg bg-surface border border-primary/30 text-primary text-xs font-mono font-black tabular-nums">
+                      #{activeWorkerToUpdate?.workerNumber || worker?.workerNumber || formData.workerNumber}
+                    </span>
+                  )}
+                </div>
                 <p className="text-text-muted text-[10px] uppercase font-bold tracking-wider">نظام الرقابة والأرشفة المهنية - درة المنورة</p>
              </div>
           </div>
-          <button onClick={onClose} className="p-2 hover:bg-surface rounded-lg transition-colors">
+          <button
+            type="button"
+            onClick={handleAttemptClose}
+            className="p-2 hover:bg-surface rounded-lg transition-colors cursor-pointer"
+            aria-label="إغلاق"
+          >
             <X className="w-5 h-5 text-text-muted" />
           </button>
         </div>
 
+        {/* Fixed Top Tabs */}
+        <div className="px-6 pt-2 bg-surface border-b border-border flex items-center gap-1 overflow-x-auto shrink-0">
+          {(
+            [
+              { id: 'basic', label: 'أساسي' },
+              { id: 'work', label: 'العمل' },
+              { id: 'bus', label: 'الحافلة' },
+              { id: 'archive', label: 'الأرشيف' }
+            ] as const
+          ).map(tab => {
+            const active = activeTab === tab.id;
+            const hasErr = tabHasError[tab.id];
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative px-4 py-2.5 text-xs font-black rounded-t-xl border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'border-primary text-primary bg-primary/5'
+                    : 'border-transparent text-text-muted hover:text-text-main hover:bg-background/60'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {hasErr && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Scrollable Body */}
-        <div className="p-8 overflow-y-auto flex-1">
+        <div className="p-6 sm:p-7 overflow-y-auto flex-1">
           <form 
             id="worker-form" 
+            noValidate
             onSubmit={handleSubmit} 
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.target as HTMLElement).tagName !== 'TEXTAREA') {
                 e.preventDefault();
               }
             }}
-            className="space-y-8"
+            className="space-y-6"
           >
-            {/* Quick Driver Auto-Fill from Company Drivers Fleet */}
-            {companyDrivers.length > 0 && (
-              <div className="bg-gradient-to-r from-blue-50/90 via-indigo-50/70 to-emerald-50/80 dark:from-slate-800/80 dark:via-indigo-950/30 dark:to-emerald-950/30 border-2 border-indigo-200 dark:border-indigo-800/60 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs shrink-0">
-                      <Sparkles className="w-4 h-4 text-amber-300" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
-                        <span>إضافة أحد سائقي الأسطول بالرقم التسلسلي</span>
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-bold">
-                          {companyDrivers.length} سائق مسجل بالأسطول
-                        </span>
-                      </h3>
-                      <p className="text-[11px] text-text-muted font-medium mt-0.5">
-                        أدخل الرقم التسلسلي للسائق أو اختره من القائمة لجلب الاسم، رقم الهاتف، ورقم الإقامة أو الحدود، ورقم الحافلة فورياً
-                      </p>
-                    </div>
-                  </div>
+            {/* ======================================================= */}
+            {/* TAB 1: أساسي (البيانات الشخصية + جلب سائق أسطول)        */}
+            {/* ======================================================= */}
+            {activeTab === 'basic' && (
+              <div className="space-y-6">
+                {/* Quick Driver Auto-Fill from Company Drivers Fleet */}
+                {companyDrivers.length > 0 && (
+                  <div className="bg-gradient-to-r from-blue-50/80 via-indigo-50/60 to-emerald-50/70 dark:from-slate-800/80 dark:via-indigo-950/30 dark:to-emerald-950/30 border border-indigo-200 dark:border-indigo-800/60 rounded-2xl p-4 shadow-xs space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                          <Sparkles className="w-4 h-4 text-amber-300" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                            <span>إضافة أحد سائقي الأسطول بالرقم التسلسلي</span>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-bold">
+                              {companyDrivers.length} سائق
+                            </span>
+                          </h3>
+                          <p className="text-[11px] text-text-muted font-medium mt-0.5">
+                            أدخل الرقم التسلسلي للسائق أو اختره من القائمة لجلب بياناته فورياً
+                          </p>
+                        </div>
+                      </div>
 
-                  {importedDriver && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setImportedDriver(null);
-                        setSelectedSerialInput('');
-                        setSelectedDriverId('');
-                        setImportMessage(null);
-                      }}
-                      className="text-[11px] font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
-                    >
-                      إلغاء التحديد
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-1">
-                  {/* Serial Number Input */}
-                  <div className="md:col-span-4 relative">
-                    <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 pointer-events-none text-indigo-600 dark:text-indigo-400 font-mono font-black text-xs">
-                      <Hash className="w-3.5 h-3.5" />
-                    </div>
-                    <input
-                      type="text"
-                      placeholder="الرقم التسلسلي (مثال: 1, 15, 89)..."
-                      value={selectedSerialInput}
-                      onChange={(e) => setSelectedSerialInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleFetchDriverData();
-                        }
-                      }}
-                      className="w-full pr-8 pl-3 py-2.5 bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 rounded-xl outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20 text-xs font-bold text-slate-900 dark:text-white shadow-2xs"
-                    />
-                  </div>
-
-                  {/* Drivers Dropdown Selector */}
-                  <div className="md:col-span-5">
-                    <select
-                      value={selectedDriverId}
-                      onChange={(e) => {
-                        const drvId = e.target.value;
-                        setSelectedDriverId(drvId);
-                        if (drvId) {
-                          const drv = companyDrivers.find(d => d.id === drvId);
-                          if (drv) {
-                            setSelectedSerialInput(String(drv.serialNumber || ''));
-                            handleFetchDriverData(drv);
-                          }
-                        }
-                      }}
-                      className="w-full px-3 py-2.5 bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 rounded-xl outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20 text-xs font-bold text-slate-900 dark:text-white shadow-2xs"
-                    >
-                      <option value="">-- أو اختر السائق من قائمة الأسطول --</option>
-                      {companyDrivers
-                        .slice()
-                        .sort((a, b) => (Number(a.serialNumber) || 0) - (Number(b.serialNumber) || 0))
-                        .map(d => (
-                          <option key={d.id} value={d.id}>
-                            #{d.serialNumber || '—'} - {d.fullName} ({d.iqamaNumber ? `إقامة: ${d.iqamaNumber}` : `حدود: ${d.borderNumber || '—'}`})
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-
-                  {/* Fetch Button */}
-                  <div className="md:col-span-3">
-                    <button
-                      type="button"
-                      onClick={() => handleFetchDriverData()}
-                      className="w-full py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-sm shadow-indigo-600/30 cursor-pointer active:scale-95"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                      <span>جلب وتعبئة البيانات</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Status and Feedback Messages */}
-                {importMessage && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className={`p-2.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 border ${
-                      importMessage.type === 'success'
-                        ? 'bg-emerald-100/80 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-800'
-                        : 'bg-rose-100/80 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200 border-rose-300 dark:border-rose-800'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      {importMessage.type === 'success' ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      ) : (
-                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      {importedDriver && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImportedDriver(null);
+                            setSelectedSerialInput('');
+                            setSelectedDriverId('');
+                            setImportMessage(null);
+                            setAutoFilledFields(new Set());
+                          }}
+                          className="text-[11px] font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+                        >
+                          إلغاء التحديد
+                        </button>
                       )}
-                      <span>{importMessage.text}</span>
                     </div>
 
-                    {importedDriver && (
-                      <div className="flex items-center gap-2 text-[10px]">
-                        <span className="px-2 py-0.5 rounded-md bg-white/70 dark:bg-black/30 font-mono">
-                          {importedDriver.iqamaNumber ? `إقامة: ${importedDriver.iqamaNumber}` : `حدود: ${importedDriver.borderNumber}`}
-                        </span>
-                        {importedDriver.busNumber && (
-                          <span className="px-2 py-0.5 rounded-md bg-white/70 dark:bg-black/30 font-mono">
-                            حافلة #{importedDriver.busNumber}
-                          </span>
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-1">
+                      <div className="md:col-span-4 relative">
+                        <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 pointer-events-none text-indigo-600 dark:text-indigo-400 font-mono font-black text-xs">
+                          <Hash className="w-3.5 h-3.5" />
+                        </div>
+                        <input
+                          type="text"
+                          placeholder="الرقم التسلسلي (مثال: 1, 15)..."
+                          value={selectedSerialInput}
+                          onChange={(e) => setSelectedSerialInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleFetchDriverData();
+                            }
+                          }}
+                          className="w-full pr-8 pl-3 py-2.5 bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 rounded-xl outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20 text-xs font-bold text-slate-900 dark:text-white shadow-2xs"
+                        />
+                      </div>
+
+                      <div className="md:col-span-5">
+                        <select
+                          value={selectedDriverId}
+                          onChange={(e) => {
+                            const drvId = e.target.value;
+                            setSelectedDriverId(drvId);
+                            if (drvId) {
+                              const drv = companyDrivers.find(d => d.id === drvId);
+                              if (drv) {
+                                setSelectedSerialInput(String(drv.serialNumber || ''));
+                                handleFetchDriverData(drv);
+                              }
+                            }
+                          }}
+                          className="w-full px-3 py-2.5 bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 rounded-xl outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-500/20 text-xs font-bold text-slate-900 dark:text-white shadow-2xs"
+                        >
+                          <option value="">-- أو اختر السائق من قائمة الأسطول --</option>
+                          {companyDrivers
+                            .slice()
+                            .sort((a, b) => (Number(a.serialNumber) || 0) - (Number(b.serialNumber) || 0))
+                            .map(d => (
+                              <option key={d.id} value={d.id}>
+                                #{d.serialNumber || '—'} - {d.fullName} ({d.iqamaNumber ? `إقامة: ${d.iqamaNumber}` : `حدود: ${d.borderNumber || '—'}`})
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <div className="md:col-span-3">
+                        <button
+                          type="button"
+                          onClick={() => handleFetchDriverData()}
+                          className="w-full py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-sm shadow-indigo-600/30 cursor-pointer active:scale-95"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                          <span>جلب وتعبئة البيانات</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {importMessage && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className={`p-2.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 border ${
+                          importMessage.type === 'success'
+                            ? 'bg-emerald-100/80 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-800'
+                            : 'bg-rose-100/80 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200 border-rose-300 dark:border-rose-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          {importMessage.type === 'success' ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          ) : (
+                            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                          )}
+                          <span>{importMessage.text}</span>
+                        </div>
+                      </motion.div>
+                    )}
+                  </div>
+                )}
+
+                {/* Section: البيانات الشخصية */}
+                <section className="space-y-4">
+                  <div className="flex items-center gap-2 pb-2 border-b border-border">
+                    <User className="w-4 h-4 text-primary" />
+                    <h3 className="text-sm font-black text-text-main">البيانات الشخصية</h3>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* 1. الاسم أولاً */}
+                    <div className="md:col-span-2">
+                      <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                        <User className="w-3.5 h-3.5 text-primary" />
+                        <span>اسم العامل الكامل</span>
+                        <span className="text-red-500 font-bold">*</span>
+                      </label>
+                      <input 
+                        name="name"
+                        placeholder="الاسم الثلاثي أو الرباعي..."
+                        value={formData.name}
+                        onChange={handleChange}
+                        className={`w-full border rounded-xl px-4 py-2.5 text-sm outline-none transition-all font-bold ${getFieldHighlightClass('name', Boolean(fieldErrors.name))}`}
+                      />
+                      {fieldErrors.name && (
+                        <p className="text-[11px] font-bold text-red-600 mt-1">{fieldErrors.name}</p>
+                      )}
+                    </div>
+
+                    {/* الجنسية */}
+                    <div>
+                      <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5 text-blue-500" />
+                        <span>الجنسية</span>
+                      </label>
+                      <select
+                        value={nationality}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNationality(val);
+                          setAutoFilledFields(prev => {
+                            if (!prev.has('nationality')) return prev;
+                            const next = new Set(prev);
+                            next.delete('nationality');
+                            return next;
+                          });
+                          setFieldErrors(prev => {
+                            const next = { ...prev };
+                            delete next.iqamaNumber;
+                            delete next.nationalId;
+                            return next;
+                          });
+                        }}
+                        className={`w-full border rounded-xl px-4 py-2.5 text-sm outline-none transition-all font-bold ${getFieldHighlightClass('nationality', false)}`}
+                      >
+                        {NATIONALITY_OPTIONS.map(opt => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                        {nationality && !NATIONALITY_OPTIONS.includes(nationality) && (
+                          <option value={nationality}>{nationality}</option>
+                        )}
+                      </select>
+                    </div>
+
+                    {/* رقم الإقامة */}
+                    <div>
+                      <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                        <IdCard className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>رقم الإقامة (10 أرقام)</span>
+                        {!isSaudiNationality(nationality) && (
+                          <span className="text-red-500 font-bold">*</span>
+                        )}
+                      </label>
+                      <input 
+                        name="iqamaNumber"
+                        dir="ltr"
+                        inputMode="numeric"
+                        maxLength={10}
+                        value={formData.iqamaNumber}
+                        onChange={handleChange}
+                        placeholder="2XXXXXXXXX"
+                        className={`w-full border rounded-xl px-4 py-2.5 text-sm font-mono font-bold outline-none transition-all text-right ${getFieldHighlightClass('iqamaNumber', Boolean(fieldErrors.iqamaNumber || (duplicateWorker && !isSaudiNationality(nationality))))}`}
+                      />
+                      {fieldErrors.iqamaNumber && (
+                        <p className="text-[11px] font-bold text-red-600 mt-1">{fieldErrors.iqamaNumber}</p>
+                      )}
+                      {!fieldErrors.iqamaNumber && duplicateWorker && formData.iqamaNumber.trim() && (
+                        <p className="text-[11px] font-bold text-red-600 mt-1">
+                          تنبيه تكرار: رقم الإقامة مسجل للعامل &quot;{duplicateWorker.name}&quot; (#{duplicateWorker.workerNumber})
+                        </p>
+                      )}
+                    </div>
+
+                    {/* رقم الجوال */}
+                    <div>
+                      <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                        <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>رقم الجوال</span>
+                      </label>
+                      <input 
+                        name="mobileNumber"
+                        dir="ltr"
+                        inputMode="numeric"
+                        placeholder="05XXXXXXXX"
+                        value={formData.mobileNumber}
+                        onChange={handleChange}
+                        className={`w-full border rounded-xl px-4 py-2.5 text-sm outline-none transition-all font-mono font-bold text-right ${getFieldHighlightClass('mobileNumber', Boolean(fieldErrors.mobileNumber))}`}
+                      />
+                      {fieldErrors.mobileNumber && (
+                        <p className="text-[11px] font-bold text-red-600 mt-1">{fieldErrors.mobileNumber}</p>
+                      )}
+                    </div>
+
+                    {/* رقم الهوية الوطنية - يظهر فقط عند اختيار الجنسية السعودية */}
+                    {isSaudiNationality(nationality) && (
+                      <div>
+                        <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                          <IdCard className="w-3.5 h-3.5 text-blue-600" />
+                          <span>رقم الهوية الوطنية (10 أرقام)</span>
+                          <span className="text-red-500 font-bold">*</span>
+                        </label>
+                        <input 
+                          name="nationalId"
+                          dir="ltr"
+                          inputMode="numeric"
+                          maxLength={10}
+                          value={formData.nationalId}
+                          onChange={handleChange}
+                          placeholder="1XXXXXXXXX"
+                          className={`w-full border rounded-xl px-4 py-2.5 text-sm font-mono font-bold outline-none transition-all text-right ${getFieldHighlightClass('nationalId', Boolean(fieldErrors.nationalId || (duplicateWorker && isSaudiNationality(nationality))))}`}
+                        />
+                        {fieldErrors.nationalId && (
+                          <p className="text-[11px] font-bold text-red-600 mt-1">{fieldErrors.nationalId}</p>
+                        )}
+                        {!fieldErrors.nationalId && duplicateWorker && formData.nationalId?.trim() && (
+                          <p className="text-[11px] font-bold text-red-600 mt-1">
+                            تنبيه تكرار: رقم الهوية مسجل للعامل &quot;{duplicateWorker.name}&quot; (#{duplicateWorker.workerNumber})
+                          </p>
                         )}
                       </div>
                     )}
-                  </motion.div>
-                )}
+                  </div>
+                </section>
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* Worker Identity */}
-              <div className="space-y-4">
-                 <div>
-                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                      <Briefcase className="w-3 h-3 text-primary" /> رقم العامل (تلقائي متسلسل)
-                    </label>
-                    <input 
-                      name="workerNumber"
-                      required
-                      readOnly
-                      value={formData.workerNumber}
-                      className="w-full bg-slate-50 dark:bg-slate-800/50 border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all text-text-muted cursor-not-allowed font-bold"
-                    />
-                 </div>
-                 <div>
-                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                      <User className="w-3 h-3 text-primary" /> اسم العامل الكامل
-                    </label>
-                    <input 
-                      name="name"
-                      required
-                      placeholder="الاسم الثلاثي أو الرباعي..."
-                      value={formData.name}
-                      onChange={handleChange}
-                      className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all font-bold"
-                    />
-                 </div>
-                 <div>
-                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                      <IdCard className="w-3 h-3 text-emerald-600" /> رقم الإقامة (للمقيمين)
-                    </label>
-                    <input 
-                      name="iqamaNumber"
-                      required={!formData.nationalId}
-                      value={formData.iqamaNumber}
-                      onChange={handleChange}
-                      placeholder="رقم الإقامة المكون من 10 أرقام"
-                      className={`w-full bg-background border rounded-xl px-4 py-3 text-sm font-mono outline-none transition-all ${
-                        duplicateWorker ? 'border-red-400 focus:ring-2 focus:ring-red-400/20 bg-red-50/30' : 'border-border focus:ring-2 focus:ring-primary/20 font-bold'
-                      }`}
-                    />
-                 </div>
-                 <div>
-                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                      <IdCard className="w-3 h-3 text-blue-600" /> رقم الهوية الوطنية (للسعوديين)
-                    </label>
-                    <input 
-                      name="nationalId"
-                      value={formData.nationalId}
-                      onChange={handleChange}
-                      placeholder="رقم الهوية الوطنية إن وجد"
-                      className={`w-full bg-background border rounded-xl px-4 py-3 text-sm font-mono outline-none transition-all ${
-                        duplicateWorker ? 'border-red-400 focus:ring-2 focus:ring-red-400/20 bg-red-50/30' : 'border-border focus:ring-2 focus:ring-primary/20 font-bold'
-                      }`}
-                    />
-                 </div>
+            {/* ======================================================= */}
+            {/* TAB 2: العمل (بيانات العمل)                            */}
+            {/* ======================================================= */}
+            {activeTab === 'work' && (
+              <section className="space-y-4">
+                <div className="flex items-center gap-2 pb-2 border-b border-border">
+                  <Briefcase className="w-4 h-4 text-primary" />
+                  <h3 className="text-sm font-black text-text-main">بيانات العمل</h3>
+                </div>
 
-                 {duplicateWorker && (
-                    <div className="p-3 bg-red-50 border border-red-200 rounded-2xl flex items-start gap-3 text-red-800 text-xs shadow-2xs">
-                      <AlertTriangle className="w-5 h-5 shrink-0 text-red-600 mt-0.5 animate-bounce" />
-                      <div>
-                        <span className="font-black block text-sm">تنبيه: هذا العامل مسجل بالفعل في النظام (تكرار إقامة/هوية)!</span>
-                        <span className="mt-0.5 block leading-relaxed">
-                          رقم الإقامة أو الهوية المدخل مسجل سابقاً للعامل: <strong className="underline font-black">{duplicateWorker.name}</strong> (رقم العامل: <strong className="font-mono font-black">{duplicateWorker.workerNumber}</strong>).
-                        </span>
-                      </div>
-                    </div>
-                 )}
-                 <div>
-                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                      <Phone className="w-3 h-3 text-emerald-600" /> رقم الجوال
-                    </label>
-                    <input 
-                      name="mobileNumber"
-                      placeholder="05XXXXXXXX"
-                      value={formData.mobileNumber}
-                      onChange={handleChange}
-                      className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all font-mono font-bold"
-                    />
-                 </div>
-              </div>
-
-              {/* Employment Details */}
-              <div className="space-y-4">
-                 <div>
-                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                      <Building className="w-3 h-3 text-blue-600" /> شركة الاستقدام
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                      <Building className="w-3.5 h-3.5 text-blue-600" />
+                      <span>شركة الاستقدام</span>
                     </label>
                     <input 
                       name="recruitmentCompany"
                       placeholder="اسم شركة الاستقدام / الكفيل..."
                       value={formData.recruitmentCompany}
                       onChange={handleChange}
-                      className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all font-bold"
+                      className={`w-full border rounded-xl px-4 py-2.5 text-sm outline-none transition-all font-bold ${getFieldHighlightClass('recruitmentCompany')}`}
                     />
-                 </div>
-                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                   <div>
-                      <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                        <Briefcase className="w-3 h-3 text-amber-600" /> مكان العمل الحالي
-                      </label>
-                      <input 
-                        name="workplace"
-                        placeholder="مثل: المدينة المنورة / الفرع الرئيسي..."
-                        value={formData.workplace}
-                        onChange={handleChange}
-                        className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all font-bold"
-                      />
-                   </div>
-                   <div>
-                      <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                        <CircleDollarSign className="w-3 h-3 text-emerald-600" /> الراتب الأساسي الشهري (ريال)
-                      </label>
-                      <input 
-                        type="number"
-                        name="basicSalary"
-                        placeholder="الراتب الافتراضي..."
-                        value={formData.basicSalary ?? ''}
-                        onChange={(e) => {
-                          const val = e.target.value === '' ? undefined : Number(e.target.value);
-                          setFormData(prev => ({ ...prev, basicSalary: val }));
-                        }}
-                        className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all font-mono font-bold"
-                      />
-                   </div>
-                 </div>
-                 <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                        <Calendar className="w-3 h-3 text-blue-600" /> بداية العمل الحالي
-                      </label>
-                      <input 
-                        type="date"
-                        name="startDate"
-                        lang="en-GB"
-                        required
-                        value={formData.startDate}
-                        onChange={handleChange}
-                        className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all text-right font-mono"
-                        dir="ltr"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                        <Calendar className="w-3 h-3 text-red-600" /> نهاية العمل (اختياري)
-                      </label>
-                      <input 
-                        type="date"
-                        name="endDate"
-                        lang="en-GB"
-                        value={formData.endDate}
-                        onChange={handleChange}
-                        className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all text-right font-mono"
-                        dir="ltr"
-                      />
-                    </div>
-                 </div>
-                 <div>
-                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                      <User className="w-3 h-3 text-primary" /> اسم العميل / المشروع الحالي
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                      <Briefcase className="w-3.5 h-3.5 text-primary" />
+                      <span>العميل / المشروع</span>
                     </label>
                     <input 
                       name="clientName"
                       placeholder="مثل: شركة أمكور، عقد الحرم، أرامكو..."
                       value={formData.clientName}
                       onChange={handleChange}
-                      className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all font-bold"
+                      className={`w-full border rounded-xl px-4 py-2.5 text-sm outline-none transition-all font-bold ${getFieldHighlightClass('clientName')}`}
                     />
-                 </div>
-                 <div className="space-y-4">
-                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2 text-primary">
-                      <BusIcon className="w-3 h-3" /> الحافلة المرتبطة
-                    </label>
-                    
-                    <div className="grid grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-[10px] font-black text-text-muted mb-1 block">رقم التشغيل (يدوي)</label>
-                        <input 
-                          name="assignedBusOperationalNumber"
-                          list="bus-numbers"
-                          value={formData.assignedBusOperationalNumber}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            const selectedBus = buses.find(b => b.operationalNumber === val);
-                            setFormData(prev => ({
-                              ...prev,
-                              assignedBusOperationalNumber: val,
-                              assignedBusId: selectedBus ? selectedBus.id : '',
-                              assignedBusPlateNumber: selectedBus ? selectedBus.plateNumber : ''
-                            }));
-                          }}
-                          placeholder="اكتب رقم التشغيل..."
-                          className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all font-bold"
-                        />
-                        <datalist id="bus-numbers">
-                          {buses.map(bus => (
-                            <option key={bus.id} value={bus.operationalNumber}>
-                              {bus.plateNumber} ({bus.category})
-                            </option>
-                          ))}
-                        </datalist>
-                      </div>
-                      <div>
-                        <label className="text-[10px] font-black text-text-muted mb-1 block">رقم اللوحة (تلقائي)</label>
-                        <input 
-                          readOnly
-                          value={formData.assignedBusPlateNumber || ''}
-                          placeholder="سيظهر تلقائياً"
-                          className="w-full bg-gray-50 border border-border rounded-xl px-4 py-3 text-sm font-mono text-text-muted cursor-not-allowed"
-                        />
-                      </div>
-                    </div>
-                    
-                    {!formData.assignedBusId && formData.assignedBusOperationalNumber && (
-                      <p className="text-[9px] text-amber-600 font-bold px-1">
-                        * لم يتم العثور على حافلة بهذا الرقم في النظام
-                      </p>
-                    )}
-                 </div>
-              </div>
-            </div>
-
-            {/* === Previous Work History Section (أرشيف أعمال ومشاريع العامل السابقة) === */}
-            <div className="p-6 bg-amber-50/40 dark:bg-amber-950/20 border-2 border-amber-200/80 rounded-3xl space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-200/70 pb-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-md">
-                    <History className="w-5 h-5" />
                   </div>
+
                   <div>
-                    <h3 className="text-base font-black text-amber-950 dark:text-amber-200">
-                      سجل الأعمال والمشاريع السابقة (أرشيف العامل)
-                    </h3>
-                    <p className="text-xs text-amber-800/80 dark:text-amber-300/80 font-bold">
-                      أرشفة الشركات والمشاريع التي عمل بها العامل (مثل: أمكور من تاريخ كذا وحتى كذا)
-                    </p>
+                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-amber-600" />
+                      <span>مكان العمل</span>
+                    </label>
+                    <input 
+                      name="workplace"
+                      placeholder="مثل: المدينة المنورة / الفرع الرئيسي..."
+                      value={formData.workplace}
+                      onChange={handleChange}
+                      className={`w-full border rounded-xl px-4 py-2.5 text-sm outline-none transition-all font-bold ${getFieldHighlightClass('workplace')}`}
+                    />
                   </div>
-                </div>
 
-                <div className="flex items-center gap-2">
-                  {(formData.clientName || formData.workplace) && (
-                    <button
-                      type="button"
-                      onClick={handleArchiveCurrentWork}
-                      title="نسخ العميل والموقع الحالي إلى أرشيف الأعمال السابقة"
-                      className="px-3 py-2 bg-white dark:bg-slate-800 text-amber-800 dark:text-amber-300 border border-amber-300 rounded-xl text-xs font-black flex items-center gap-1.5 hover:bg-amber-100 transition-all shadow-xs"
-                    >
-                      <Archive className="w-3.5 h-3.5" />
-                      أرشفة العمل الحالي
-                    </button>
+                  {canAccessSalaries && (
+                    <div>
+                      <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                        <CircleDollarSign className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>الراتب الأساسي (ريال)</span>
+                      </label>
+                      <input 
+                        type="number"
+                        name="basicSalary"
+                        dir="ltr"
+                        placeholder="الراتب الافتراضي..."
+                        value={formData.basicSalary ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value === '' ? undefined : Number(e.target.value);
+                          setFormData(prev => ({ ...prev, basicSalary: val }));
+                        }}
+                        className={`w-full border rounded-xl px-4 py-2.5 text-sm outline-none transition-all font-mono font-bold text-right ${getFieldHighlightClass('basicSalary')}`}
+                      />
+                    </div>
                   )}
 
-                  {!isAddingHistory && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHistoryItem({
-                          clientOrProject: '',
-                          workplace: '',
-                          startDate: '',
-                          endDate: '',
-                          role: 'سائق حافلة',
-                          notes: ''
+                  <div>
+                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-blue-600" />
+                      <span>البداية (YYYY-MM-DD)</span>
+                      <span className="text-red-500 font-bold">*</span>
+                    </label>
+                    <DateFieldYYYYMMDD
+                      name="startDate"
+                      value={formData.startDate}
+                      hasError={Boolean(fieldErrors.startDate)}
+                      isAutoFilled={autoFilledFields.has('startDate')}
+                      onChange={(iso) => {
+                        setFieldErrors(prev => {
+                          if (!prev.startDate) return prev;
+                          const next = { ...prev };
+                          delete next.startDate;
+                          return next;
                         });
-                        setEditingHistoryId(null);
-                        setIsAddingHistory(true);
+                        setFormData(prev => ({ ...prev, startDate: iso }));
                       }}
-                      className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-md active:scale-95"
+                    />
+                    {fieldErrors.startDate && (
+                      <p className="text-[11px] font-bold text-red-600 mt-1">{fieldErrors.startDate}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-red-600" />
+                      <span>النهاية (اختياري)</span>
+                    </label>
+                    <DateFieldYYYYMMDD
+                      name="endDate"
+                      value={formData.endDate}
+                      hasError={Boolean(fieldErrors.endDate)}
+                      isAutoFilled={autoFilledFields.has('endDate')}
+                      onChange={(iso) => {
+                        setFieldErrors(prev => {
+                          if (!prev.endDate) return prev;
+                          const next = { ...prev };
+                          delete next.endDate;
+                          return next;
+                        });
+                        setFormData(prev => ({ ...prev, endDate: iso }));
+                      }}
+                    />
+                    {fieldErrors.endDate && (
+                      <p className="text-[11px] font-bold text-red-600 mt-1">{fieldErrors.endDate}</p>
+                    )}
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* ======================================================= */}
+            {/* TAB 3: الحافلة (الحافلة الحالية + الحافلات السابقة)      */}
+            {/* ======================================================= */}
+            {activeTab === 'bus' && (
+              <section className="space-y-5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <BusIcon className="w-4 h-4 text-primary" />
+                    <h3 className="text-sm font-black text-text-main">الحافلة</h3>
+                  </div>
+                  {(formData.assignedBusId || formData.assignedBusOperationalNumber) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormData(prev => ({
+                          ...prev,
+                          assignedBusId: '',
+                          assignedBusOperationalNumber: '',
+                          assignedBusPlateNumber: ''
+                        }));
+                      }}
+                      className="text-xs font-bold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
                     >
-                      <Plus className="w-4 h-4" />
-                      إضافة مشروع / عمل سابق
+                      فك الارتباط (بدون حافلة)
                     </button>
                   )}
                 </div>
-              </div>
 
-              {/* Add / Edit History Sub-form */}
-              {isAddingHistory && (
-                <div className="p-5 bg-white dark:bg-slate-800 rounded-2xl border border-amber-300 shadow-lg space-y-4">
-                  <div className="flex items-center justify-between pb-2 border-b border-border">
-                    <h4 className="text-xs font-black text-amber-900 dark:text-amber-200 flex items-center gap-2">
-                      <Clock className="w-4 h-4 text-amber-600" />
-                      {editingHistoryId ? 'تعديل بيانات العمل السابق' : 'تسجيل عمل / مشروع سابق جديد'}
-                    </h4>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsAddingHistory(false);
-                        setEditingHistoryId(null);
-                      }}
-                      className="p-1 hover:bg-slate-100 rounded-lg text-text-muted"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-                    <div>
-                      <label className="text-[11px] font-bold text-text-muted mb-1 block">
-                        اسم العميل / المشروع / الشركة <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="مثال: أمكور (Amcor)"
-                        value={historyItem.clientOrProject}
-                        onChange={(e) => setHistoryItem(prev => ({ ...prev, clientOrProject: e.target.value }))}
-                        className="w-full bg-background border border-border rounded-xl px-3 py-2.5 text-xs font-bold focus:ring-2 focus:ring-amber-500/20 outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] font-bold text-text-muted mb-1 block">
-                        مكان العمل / المدينة
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="مثال: المدينة المنورة / جدة"
-                        value={historyItem.workplace}
-                        onChange={(e) => setHistoryItem(prev => ({ ...prev, workplace: e.target.value }))}
-                        className="w-full bg-background border border-border rounded-xl px-3 py-2.5 text-xs font-bold focus:ring-2 focus:ring-amber-500/20 outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] font-bold text-text-muted mb-1 block">
-                        المسمى الوظيفي / الدور
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="مثال: سائق حافلة / مشرف نقل"
-                        value={historyItem.role}
-                        onChange={(e) => setHistoryItem(prev => ({ ...prev, role: e.target.value }))}
-                        className="w-full bg-background border border-border rounded-xl px-3 py-2.5 text-xs font-bold focus:ring-2 focus:ring-amber-500/20 outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] font-bold text-text-muted mb-1 block">
-                        من تاريخ (تاريخ البدء)
-                      </label>
-                      <input
-                        type="date"
-                        lang="en-GB"
-                        value={historyItem.startDate}
-                        onChange={(e) => setHistoryItem(prev => ({ ...prev, startDate: e.target.value }))}
-                        className="w-full bg-background border border-border rounded-xl px-3 py-2.5 text-xs font-bold focus:ring-2 focus:ring-amber-500/20 outline-none font-mono"
-                        dir="ltr"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] font-bold text-text-muted mb-1 block">
-                        حتى تاريخ (تاريخ الانتهاء)
-                      </label>
-                      <input
-                        type="date"
-                        lang="en-GB"
-                        value={historyItem.endDate}
-                        onChange={(e) => setHistoryItem(prev => ({ ...prev, endDate: e.target.value }))}
-                        className="w-full bg-background border border-border rounded-xl px-3 py-2.5 text-xs font-bold focus:ring-2 focus:ring-amber-500/20 outline-none font-mono"
-                        dir="ltr"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] font-bold text-text-muted mb-1 block">
-                        ملاحظات أو سبب الانتقال
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="ملاحظات توثيقية..."
-                        value={historyItem.notes}
-                        onChange={(e) => setHistoryItem(prev => ({ ...prev, notes: e.target.value }))}
-                        className="w-full bg-background border border-border rounded-xl px-3 py-2.5 text-xs font-bold focus:ring-2 focus:ring-amber-500/20 outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex justify-end gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsAddingHistory(false);
-                        setEditingHistoryId(null);
-                      }}
-                      className="px-4 py-2 bg-slate-100 dark:bg-slate-700 text-text-muted rounded-xl text-xs font-bold hover:bg-slate-200"
-                    >
-                      إلغاء
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveHistoryItem}
-                      className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      {editingHistoryId ? 'حفظ التعديلات' : 'إضافة إلى الأرشيف'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* List of Archived Works */}
-              {formData.workHistory && formData.workHistory.length > 0 ? (
-                <div className="space-y-3">
-                  {formData.workHistory.map((item, idx) => (
-                    <div 
-                      key={item.id || idx} 
-                      className="p-4 bg-white dark:bg-slate-800 rounded-2xl border border-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs hover:border-amber-400 transition-all"
-                    >
-                      <div className="space-y-1 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-black text-sm text-text-main text-amber-900 dark:text-amber-300">
-                            {item.clientOrProject}
-                          </span>
-                          {item.workplace && (
-                            <span className="text-[11px] font-bold px-2 py-0.5 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg">
-                              📍 {item.workplace}
-                            </span>
-                          )}
-                          {item.role && (
-                            <span className="text-[11px] font-bold px-2 py-0.5 bg-amber-100 text-amber-800 rounded-lg">
-                              {item.role}
+                {/* Selected Bus Summary */}
+                <div
+                  className={`rounded-2xl border p-4 transition-all ${
+                    autoFilledFields.has('assignedBusId')
+                      ? 'border-indigo-300 bg-indigo-50/50 dark:bg-indigo-950/20'
+                      : 'border-border bg-background/60'
+                  }`}
+                >
+                  {formData.assignedBusId || formData.assignedBusOperationalNumber ? (
+                    (() => {
+                      const selectedBusRecord =
+                        buses.find(b => b.id === formData.assignedBusId) ||
+                        buses.find(b => b.operationalNumber === formData.assignedBusOperationalNumber);
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                              <BusIcon className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs font-black text-text-main">
+                                  الحافلة المختارة: رقم تشغيل {formData.assignedBusOperationalNumber || '—'}
+                                </span>
+                                {selectedBusRecord?.technicalStatus && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-text-muted border border-border">
+                                    {selectedBusRecord.technicalStatus}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] font-mono font-bold text-text-muted mt-0.5">
+                                اللوحة: {formData.assignedBusPlateNumber || selectedBusRecord?.plateNumber || 'غير متوفرة'}
+                              </p>
+                            </div>
+                          </div>
+                          {!selectedBusRecord && (
+                            <span className="text-[11px] font-bold text-amber-600">
+                              * غير مطابقة لسجل حافلة نشط بالنظام، اختر من القائمة أدناه
                             </span>
                           )}
                         </div>
+                      );
+                    })()
+                  ) : (
+                    <p className="text-xs font-bold text-text-muted">
+                      لا توجد حافلة مرتبطة حالياً — اختر حافلة من القائمة القابلة للبحث أدناه.
+                    </p>
+                  )}
+                </div>
 
-                        <div className="flex flex-wrap items-center gap-3 text-xs text-text-muted font-bold font-mono">
-                          <span className="flex items-center gap-1">
-                            <span className="text-text-muted">الفترة:</span>
-                            <span className="text-emerald-700 font-black">{item.startDate || 'غير محدد'}</span>
-                            <span>وحتى</span>
-                            <span className="text-red-700 font-black">{item.endDate || 'مستمر'}</span>
-                          </span>
-                          {item.notes && (
-                            <span className="text-[11px] text-text-muted font-sans font-normal italic">
-                              ({item.notes})
-                            </span>
+                {/* Searchable Bus List */}
+                <div className="space-y-2.5">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-text-muted absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={busSearch}
+                      onChange={(e) => setBusSearch(e.target.value)}
+                      placeholder="ابحث برقم التشغيل أو رقم اللوحة أو الحالة الفنية..."
+                      className="w-full bg-background border border-border rounded-xl pr-10 pl-4 py-2.5 text-sm font-bold outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all"
+                    />
+                  </div>
+
+                  <div className="max-h-60 overflow-y-auto rounded-2xl border border-border divide-y divide-border bg-background/40">
+                    {filteredBuses.length === 0 ? (
+                      <div className="p-6 text-center text-xs font-bold text-text-muted">
+                        لا توجد حافلات مطابقة للبحث
+                      </div>
+                    ) : (
+                      filteredBuses.map((bus) => {
+                        const assignee =
+                          busAssigneeMap.get(bus.id) ||
+                          (bus.operationalNumber ? busAssigneeMap.get(`op:${bus.operationalNumber}`) : undefined);
+                        const isSelected =
+                          formData.assignedBusId === bus.id ||
+                          (!formData.assignedBusId && formData.assignedBusOperationalNumber === bus.operationalNumber);
+                        const isDisabled = Boolean(assignee) && !isSelected;
+
+                        return (
+                          <button
+                            key={bus.id}
+                            type="button"
+                            disabled={isDisabled}
+                            onClick={() => {
+                              setAutoFilledFields(prev => {
+                                if (!prev.has('assignedBusId')) return prev;
+                                const next = new Set(prev);
+                                next.delete('assignedBusId');
+                                return next;
+                              });
+                              setFormData(prev => ({
+                                ...prev,
+                                assignedBusId: bus.id,
+                                assignedBusOperationalNumber: bus.operationalNumber,
+                                assignedBusPlateNumber: bus.plateNumber
+                              }));
+                            }}
+                            className={`w-full px-4 py-3 text-right flex items-center justify-between gap-3 transition-colors ${
+                              isDisabled
+                                ? 'opacity-55 cursor-not-allowed bg-slate-50/70 dark:bg-slate-900/40'
+                                : isSelected
+                                ? 'bg-primary/10 text-primary cursor-pointer'
+                                : 'hover:bg-surface cursor-pointer'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-black font-mono text-text-main">
+                                  #{bus.operationalNumber}
+                                </span>
+                                <span className="text-xs font-mono font-bold text-text-muted">
+                                  • {bus.plateNumber || 'بدون لوحة'}
+                                </span>
+                                {bus.technicalStatus && (
+                                  <span
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                      bus.technicalStatus.includes('جاهزة') || bus.technicalStatus.includes('سليمة') || bus.technicalStatus.includes('تعمل')
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'
+                                        : 'bg-slate-100 text-slate-700 border-border dark:bg-slate-800 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {bus.technicalStatus}
+                                  </span>
+                                )}
+                              </div>
+                              {assignee && (
+                                <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 mt-1">
+                                  مرتبطة حالياً بالعامل: {assignee.name} (#{assignee.workerNumber})
+                                </p>
+                              )}
+                            </div>
+                            <div className="shrink-0">
+                              {isSelected ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary text-white text-[11px] font-bold">
+                                  <Check className="w-3.5 h-3.5" />
+                                  مختارة
+                                </span>
+                              ) : isDisabled ? (
+                                <span className="text-[11px] font-bold text-text-muted">مشغولة</span>
+                              ) : (
+                                <span className="text-[11px] font-bold text-primary">اختيار</span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Read-only Previous Buses Chips */}
+                <div className="pt-2 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-text-muted flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-primary" />
+                      <span>الحافلات السابقة المستلمة (للقراءة فقط)</span>
+                    </label>
+                    <span className="text-[11px] font-bold text-text-muted">
+                      تُضاف تلقائياً عند تغيير الحافلة
+                    </span>
+                  </div>
+                  {previousBusesChips.length > 0 ? (
+                    <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-background/60 border border-border">
+                      {previousBusesChips.map((busNum, idx) => (
+                        <span
+                          key={`${busNum}-${idx}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface border border-border text-xs font-mono font-bold text-text-main"
+                        >
+                          <BusIcon className="w-3 h-3 text-text-muted" />
+                          {busNum}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-background/50 border border-border text-xs font-bold text-text-muted">
+                      لا توجد حافلات سابقة مسجلة لهذا العامل.
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* ======================================================= */}
+            {/* TAB 4: الأرشيف (الأرشيف والملاحظات)                     */}
+            {/* ======================================================= */}
+            {activeTab === 'archive' && (
+              <section className="space-y-5">
+                <div className="flex items-center gap-2 pb-2 border-b border-border">
+                  <Archive className="w-4 h-4 text-primary" />
+                  <h3 className="text-sm font-black text-text-main">الأرشيف والملاحظات</h3>
+                </div>
+
+                {/* Collapsible Previous Work History Section (Collapsed by default) */}
+                <div className="rounded-2xl border border-border bg-background/50 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setIsArchiveOpen(prev => !prev)}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-surface/80 transition-colors cursor-pointer text-right"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <History className="w-4 h-4 text-primary shrink-0" />
+                      <span className="text-sm font-black text-text-main">
+                        سجل الأعمال والمشاريع السابقة
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-surface border border-border text-[11px] font-bold text-text-muted tabular-nums">
+                        {formData.workHistory?.length || 0}
+                      </span>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-text-muted transition-transform ${
+                        isArchiveOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {isArchiveOpen && (
+                    <div className="p-4 pt-3 border-t border-border space-y-4 bg-surface/50">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <p className="text-[11px] text-text-muted font-bold leading-relaxed">
+                          <span className="text-text-main">أرشفة العمل الحالي:</span> ينسخ العميل ومكان العمل الحاليين إلى الأرشيف مباشرة.{' '}
+                          <span className="text-text-main">إضافة مشروع سابق:</span> لتسجيل مشروع أو شركة أقدم يدوياً.
+                        </p>
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          {(formData.clientName || formData.workplace) && (
+                            <button
+                              type="button"
+                              onClick={handleArchiveCurrentWork}
+                              className="px-3 py-1.5 bg-surface text-text-main border border-border rounded-xl text-xs font-bold flex items-center gap-1.5 hover:bg-background transition-colors cursor-pointer"
+                            >
+                              <Archive className="w-3.5 h-3.5 text-primary" />
+                              أرشفة العمل الحالي
+                            </button>
+                          )}
+
+                          {!isAddingHistory && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHistoryItem({
+                                  clientOrProject: '',
+                                  workplace: '',
+                                  startDate: '',
+                                  endDate: '',
+                                  role: 'سائق حافلة',
+                                  notes: ''
+                                });
+                                setHistoryFormError(null);
+                                setEditingHistoryId(null);
+                                setIsAddingHistory(true);
+                              }}
+                              className="px-3 py-1.5 bg-primary text-white hover:bg-secondary rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              إضافة مشروع سابق
+                            </button>
                           )}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 self-end sm:self-center">
-                        <button
-                          type="button"
-                          onClick={() => handleEditHistoryItem(item)}
-                          className="p-2 text-slate-600 hover:text-amber-600 hover:bg-amber-50 rounded-xl transition-all"
-                          title="تعديل هذا المشروع"
-                        >
-                          <Edit2 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteHistoryItem(item.id)}
-                          className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-all"
-                          title="حذف من الأرشيف"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                      {archiveNotice && (
+                        <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+                          <span>{archiveNotice}</span>
+                          <button
+                            type="button"
+                            onClick={() => setArchiveNotice(null)}
+                            className="text-emerald-700 hover:opacity-75 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Add / Edit History Sub-form */}
+                      {isAddingHistory && (
+                        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-4">
+                          <div className="flex items-center justify-between pb-2 border-b border-border">
+                            <h4 className="text-xs font-black text-text-main flex items-center gap-2">
+                              <Clock className="w-4 h-4 text-primary" />
+                              {editingHistoryId ? 'تعديل بيانات العمل السابق' : 'تسجيل عمل / مشروع سابق جديد'}
+                            </h4>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsAddingHistory(false);
+                                setEditingHistoryId(null);
+                                setHistoryFormError(null);
+                              }}
+                              className="p-1 hover:bg-background rounded-lg text-text-muted cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
+                            <div>
+                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                                اسم العميل / المشروع / الشركة <span className="text-red-500">*</span>
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="مثال: أمكور (Amcor)"
+                                value={historyItem.clientOrProject}
+                                onChange={(e) => {
+                                  setHistoryFormError(null);
+                                  setHistoryItem(prev => ({ ...prev, clientOrProject: e.target.value }));
+                                }}
+                                className="w-full bg-background border border-border rounded-xl px-3 py-2 text-xs font-bold focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none"
+                              />
+                              {historyFormError && (
+                                <p className="text-[11px] font-bold text-red-600 mt-1">{historyFormError}</p>
+                              )}
+                            </div>
+
+                            <div>
+                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                                مكان العمل / المدينة
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="مثال: المدينة المنورة / جدة"
+                                value={historyItem.workplace}
+                                onChange={(e) => setHistoryItem(prev => ({ ...prev, workplace: e.target.value }))}
+                                className="w-full bg-background border border-border rounded-xl px-3 py-2 text-xs font-bold focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                                المسمى الوظيفي / الدور
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="مثال: سائق حافلة / مشرف نقل"
+                                value={historyItem.role}
+                                onChange={(e) => setHistoryItem(prev => ({ ...prev, role: e.target.value }))}
+                                className="w-full bg-background border border-border rounded-xl px-3 py-2 text-xs font-bold focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                                من تاريخ (YYYY-MM-DD)
+                              </label>
+                              <DateFieldYYYYMMDD
+                                value={historyItem.startDate}
+                                onChange={(iso) => setHistoryItem(prev => ({ ...prev, startDate: iso }))}
+                              />
+                            </div>
+
+                            <div>
+                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                                حتى تاريخ (YYYY-MM-DD)
+                              </label>
+                              <DateFieldYYYYMMDD
+                                value={historyItem.endDate}
+                                onChange={(iso) => setHistoryItem(prev => ({ ...prev, endDate: iso }))}
+                              />
+                            </div>
+
+                            <div>
+                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                                ملاحظات أو سبب الانتقال
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="ملاحظات توثيقية..."
+                                value={historyItem.notes}
+                                onChange={(e) => setHistoryItem(prev => ({ ...prev, notes: e.target.value }))}
+                                className="w-full bg-background border border-border rounded-xl px-3 py-2 text-xs font-bold focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsAddingHistory(false);
+                                setEditingHistoryId(null);
+                                setHistoryFormError(null);
+                              }}
+                              className="px-3.5 py-2 bg-background text-text-muted border border-border rounded-xl text-xs font-bold hover:bg-surface cursor-pointer"
+                            >
+                              إلغاء
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSaveHistoryItem}
+                              className="px-4 py-2 bg-primary hover:bg-secondary text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {editingHistoryId ? 'حفظ التعديلات' : 'إضافة إلى الأرشيف'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* List of Archived Works */}
+                      {formData.workHistory && formData.workHistory.length > 0 ? (
+                        <div className="space-y-2.5">
+                          {formData.workHistory.map((item, idx) => (
+                            <div 
+                              key={item.id || idx} 
+                              className="p-3.5 bg-surface rounded-xl border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            >
+                              <div className="space-y-1 flex-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-black text-sm text-text-main">
+                                    {item.clientOrProject}
+                                  </span>
+                                  {item.workplace && (
+                                    <span className="text-[11px] font-bold px-2 py-0.5 bg-background border border-border text-text-muted rounded-lg">
+                                      {item.workplace}
+                                    </span>
+                                  )}
+                                  {item.role && (
+                                    <span className="text-[11px] font-bold px-2 py-0.5 bg-primary/10 text-primary rounded-lg">
+                                      {item.role}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-3 text-xs text-text-muted font-bold font-mono">
+                                  <span className="flex items-center gap-1" dir="ltr">
+                                    <span>{item.startDate || 'غير محدد'}</span>
+                                    <span>→</span>
+                                    <span>{item.endDate || 'مستمر'}</span>
+                                  </span>
+                                  {item.notes && (
+                                    <span className="text-[11px] text-text-muted font-sans font-normal">
+                                      ({item.notes})
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0">
+                                {confirmDeleteHistoryId === item.id ? (
+                                  <div className="flex items-center gap-1.5 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 px-2.5 py-1 rounded-xl">
+                                    <span className="text-[11px] font-bold text-red-700 dark:text-red-300">حذف السجل؟</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteHistoryItem(item.id)}
+                                      className="text-[11px] font-black text-red-600 hover:underline cursor-pointer"
+                                    >
+                                      نعم
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteHistoryId(null)}
+                                      className="text-[11px] font-bold text-text-muted hover:underline cursor-pointer"
+                                    >
+                                      لا
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleEditHistoryItem(item)}
+                                      className="p-2 text-text-muted hover:text-primary hover:bg-background rounded-xl transition-all cursor-pointer"
+                                      title="تعديل هذا المشروع"
+                                    >
+                                      <Edit2 className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteHistoryId(item.id)}
+                                      className="p-2 text-text-muted hover:text-red-600 hover:bg-red-50 rounded-xl transition-all cursor-pointer"
+                                      title="حذف من الأرشيف"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="p-4 bg-surface/60 rounded-xl border border-dashed border-border text-center text-xs text-text-muted font-bold">
+                          لا توجد أعمال أو مشاريع سابقة مضافة بعد لهذا العامل.
+                        </div>
+                      )}
                     </div>
-                  ))}
+                  )}
                 </div>
-              ) : (
-                <div className="p-4 bg-white/60 dark:bg-slate-800/60 rounded-2xl border border-dashed border-amber-300 text-center text-xs text-amber-800/80 font-bold">
-                  لا توجد أعمال أو مشاريع سابقة مضافة بعد لهذا العامل. يمكنك الضغط على "+ إضافة مشروع / عمل سابق" للأرشفة الكاملة (مثل: أمكور من تاريخ كذا وحتى كذا).
+
+                {/* Additional Notes */}
+                <div>
+                  <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>ملاحظات إضافية</span>
+                  </label>
+                  <textarea 
+                    name="notes"
+                    rows={4}
+                    value={formData.notes}
+                    onChange={handleChange}
+                    placeholder="أي تفاصيل أو ملاحظات إدارية أخرى..."
+                    className={`w-full border rounded-xl px-4 py-3 text-sm outline-none transition-all resize-none ${getFieldHighlightClass('notes')}`}
+                  ></textarea>
                 </div>
-              )}
-            </div>
-
-            {/* Previous Buses */}
-            <div>
-                <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2 text-indigo-600">
-                  <BusIcon className="w-3.5 h-3.5 text-indigo-600" /> الحافلات السابقة المستلمة
-                </label>
-                <input 
-                  name="previousBuses"
-                  value={formData.previousBuses || ''}
-                  onChange={handleChange}
-                  placeholder="مثال: 102 - 105 - 304"
-                  className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all font-bold"
-                />
-                <p className="text-[10px] text-text-muted mt-1 font-medium">تُسجّل تلقائياً عند فك ارتباط وتغيير الحافلة، وتُعرض كقائمة أرقام تشغيل مفصولة بشرطة (-).</p>
-            </div>
-
-            {/* Additional Notes */}
-            <div>
-                <label className="text-xs font-bold text-text-muted mb-1.5 flex items-center gap-2">
-                  <FileText className="w-3 h-3" /> ملاحظات إضافية
-                </label>
-                <textarea 
-                  name="notes"
-                  rows={3}
-                  value={formData.notes}
-                  onChange={handleChange}
-                  placeholder="أي تفاصيل أو ملاحظات إدارية أخرى..."
-                  className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-primary/20 outline-none transition-all resize-none"
-                ></textarea>
-            </div>
+              </section>
+            )}
           </form>
         </div>
 
         {/* Footer Actions */}
-        <div className="p-6 bg-surface border-t border-border flex gap-3 shrink-0">
-           <button 
+        <div className="px-6 py-4 bg-surface border-t border-border flex items-center gap-3 shrink-0">
+          <button 
             type="submit"
             form="worker-form"
-            disabled={!!duplicateWorker}
-            title={duplicateWorker ? 'رقم الإقامة/الهوية مكرر مسجل لعامل آخر' : 'حفظ البيانات'}
-            className={`flex-1 py-3.5 rounded-xl font-black flex items-center justify-center gap-2 transition-all ${
+            disabled={!isDirty || Boolean(duplicateWorker) || isSubmitting}
+            title={
+              duplicateWorker
+                ? 'رقم الإقامة/الهوية مكرر مسجل لعامل آخر'
+                : !isDirty
+                ? 'لم يتم إجراء أي تعديلات بعد'
+                : 'حفظ البيانات'
+            }
+            className={`flex-1 py-3 rounded-xl font-black text-sm flex items-center justify-center gap-2 transition-all ${
               duplicateWorker
                 ? 'bg-red-300 text-white cursor-not-allowed opacity-80'
+                : !isDirty || isSubmitting
+                ? 'bg-slate-200 dark:bg-slate-800 text-text-muted cursor-not-allowed'
                 : 'bg-primary text-white hover:bg-secondary shadow-lg shadow-primary/20 cursor-pointer active:scale-98'
             }`}
           >
-            <Save className="w-5 h-5" />
-            {duplicateWorker 
-              ? 'لا يمكن الحفظ (عامل مكرر)' 
-              : (activeWorkerToUpdate || worker)
-                ? `حفظ وتحديث بيانات العامل (#${activeWorkerToUpdate?.workerNumber || worker?.workerNumber || formData.workerNumber})` 
-                : 'حفظ بيانات وملف العامل الجديد'}
+            {isSubmitting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>جارٍ الحفظ...</span>
+              </>
+            ) : (
+              <>
+                <Save className="w-4 h-4" />
+                <span>
+                  {duplicateWorker
+                    ? 'لا يمكن الحفظ (عامل مكرر)'
+                    : (activeWorkerToUpdate || worker)
+                    ? `حفظ وتحديث بيانات العامل (#${activeWorkerToUpdate?.workerNumber || worker?.workerNumber || formData.workerNumber})`
+                    : 'حفظ بيانات وملف العامل الجديد'}
+                </span>
+              </>
+            )}
           </button>
           <button 
             type="button" 
-            onClick={onClose}
-            className="px-8 bg-surface text-text-muted border border-border rounded-xl font-bold hover:bg-background transition-all text-sm"
+            onClick={handleAttemptClose}
+            disabled={isSubmitting}
+            className="px-6 py-3 bg-surface text-text-muted border border-border rounded-xl font-bold hover:bg-background transition-all text-sm cursor-pointer disabled:opacity-50"
           >
             إلغاء
           </button>
         </div>
       </motion.div>
+
+      {/* Discard Changes Confirmation Modal */}
+      <AnimatePresence>
+        {showDiscardModal && (
+          <div className="fixed inset-0 bg-[#00000080] backdrop-blur-sm z-[220] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-surface max-w-sm w-full rounded-2xl overflow-hidden shadow-2xl border border-border p-6 text-center"
+              dir="rtl"
+            >
+              <div className="w-12 h-12 bg-amber-100 dark:bg-amber-950/40 rounded-full flex items-center justify-center mx-auto mb-3 text-amber-600">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <h3 className="text-base font-black text-text-main mb-1.5">تجاهل التغييرات؟</h3>
+              <p className="text-xs font-bold text-text-muted leading-relaxed mb-5">
+                لديك تعديلات غير محفوظة. هل تريد الخروج وتجاهل التغييرات؟
+              </p>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowDiscardModal(false)}
+                  className="flex-1 py-2.5 rounded-xl bg-background border border-border text-text-main text-xs font-bold hover:bg-surface transition-colors cursor-pointer"
+                >
+                  متابعة التعديل
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDiscardModal(false);
+                    onClose();
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black transition-colors cursor-pointer"
+                >
+                  تجاهل التغييرات
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Reassignment Confirmation Modal */}
       <AnimatePresence>
@@ -1303,15 +2070,24 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                 <div className="flex flex-col gap-3">
                   <button
                     type="button"
+                    disabled={isSubmitting}
                     onClick={handleConfirmSave}
-                    className="w-full bg-primary text-white py-3.5 rounded-xl font-black hover:bg-secondary transition-all shadow-lg cursor-pointer"
+                    className="w-full bg-primary text-white py-3.5 rounded-xl font-black hover:bg-secondary transition-all shadow-lg cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
                   >
-                    نعم، تأكيد تغيير الارتباط
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>جارٍ الحفظ...</span>
+                      </>
+                    ) : (
+                      'نعم، تأكيد تغيير الارتباط'
+                    )}
                   </button>
                   <button
                     type="button"
+                    disabled={isSubmitting}
                     onClick={() => setShowConfirmModal(false)}
-                    className="w-full bg-surface text-text-muted py-3.5 rounded-xl font-black border border-border hover:bg-background transition-all cursor-pointer"
+                    className="w-full bg-surface text-text-muted py-3.5 rounded-xl font-black border border-border hover:bg-background transition-all cursor-pointer disabled:opacity-50"
                   >
                     تراجع، البقاء على الارتباط الحالي
                   </button>

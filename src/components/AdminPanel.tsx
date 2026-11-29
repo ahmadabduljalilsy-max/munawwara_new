@@ -28,9 +28,11 @@ import {
   UserCog,
   ShieldCheck,
   ShieldAlert,
-  Check
+  Check,
+  Copy,
+  RotateCcw
 } from 'lucide-react';
-import { collection, doc, updateDoc, deleteDoc, setDoc, getDoc, getDocs, writeBatch } from 'firebase/firestore';
+import { collection, doc, updateDoc, deleteDoc, setDoc, getDoc, getDocs, writeBatch, arrayUnion } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import { useLogo } from '../lib/LogoContext';
 import { handleFirestoreError, OperationType } from '../lib/firestoreUtils';
@@ -39,6 +41,20 @@ import type { AppUser, UserRole } from '../types';
 
 type SortField = 'displayName' | 'email' | 'role';
 type SortOrder = 'asc' | 'desc';
+
+const APPROVED_CLEANUP_SERIALS: Record<string, string> = {
+  '168': '121',
+  '169': '122',
+  '170': '123',
+  '171': '124',
+  '172': '125',
+  '173': '126',
+  '174': '127',
+  '175': '128',
+  '176': '130',
+  '177': '134',
+  '178': '118'
+};
 
 interface UserCardProps {
   user: AppUser;
@@ -276,8 +292,71 @@ export const AdminPanel: React.FC = () => {
   const [sortField, setSortField] = useState<SortField>('displayName');
   const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isPreviewingSync, setIsPreviewingSync] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [showSyncConfirm, setShowSyncConfirm] = useState(false);
+  const [syncPreviewTotalScanned, setSyncPreviewTotalScanned] = useState(0);
+  const [syncPreviewItems, setSyncPreviewItems] = useState<Array<{
+    workerId: string;
+    workerNumber: string;
+    name: string;
+    currentPreviousBuses: string;
+    extractedBuses: string[];
+    newPreviousBuses: string;
+  }>>([]);
+  const [showCleanupModal, setShowCleanupModal] = useState(false);
+  const [isLoadingCleanup, setIsLoadingCleanup] = useState(false);
+  const [cleanupBackupDownloaded, setCleanupBackupDownloaded] = useState(false);
+  const [cleanupBackupFilename, setCleanupBackupFilename] = useState<string | null>(null);
+  const [cleanupFilter, setCleanupFilter] = useState<'all' | 'serial_only' | 'real_bus' | 'unknown'>('all');
+  const [cleanupAllWorkers, setCleanupAllWorkers] = useState<Array<{
+    id: string;
+    workerNumber: string;
+    name: string;
+    previousBuses: string;
+    notes: string;
+  }>>([]);
+  const [cleanupRows, setCleanupRows] = useState<Array<{
+    workerId: string;
+    workerNumber: string;
+    name: string;
+    currentPreviousBuses: string;
+    noteNumbers: string[];
+    serialMatchesInNotes: string[];
+    hasRealBus: boolean;
+    category: 'serial_only' | 'real_bus' | 'unknown';
+    isApprovedTarget: boolean;
+    approvedExpectedSerial?: string;
+    reason: string;
+  }>>([]);
+  const [cleanupSelectedIds, setCleanupSelectedIds] = useState<Set<string>>(new Set());
+  const [cleanupCopiedReport, setCleanupCopiedReport] = useState(false);
+  const [isExecutingCleanup, setIsExecutingCleanup] = useState(false);
+  const [isUndoingCleanup, setIsUndoingCleanup] = useState(false);
+  const [cleanupResult, setCleanupResult] = useState<{
+    wipedCount: number;
+    remainingCount: number;
+    skipped: Array<{
+      workerNumber: string;
+      name: string;
+      currentPreviousBuses: string;
+      expectedSerial: string;
+      reason: string;
+    }>;
+  } | null>(null);
+  const [cleanupUndoState, setCleanupUndoState] = useState<{
+    items: Array<{
+      workerId: string;
+      workerNumber: string;
+      name: string;
+      previousBuses: string;
+      previousFleetSerialNumber: string;
+    }>;
+    expiresAt: number;
+  } | null>(null);
+  const [cleanupUndoSecondsLeft, setCleanupUndoSecondsLeft] = useState(0);
+  const [cleanupUndoMessage, setCleanupUndoMessage] = useState<string | null>(null);
+
   const [showResultModal, setShowResultModal] = useState<{
     type: 'success' | 'info' | 'error';
     title: string;
@@ -626,16 +705,85 @@ export const AdminPanel: React.FC = () => {
     }
   };
 
-  const executeSyncPreviousBuses = async () => {
-    setShowSyncConfirm(false);
-    setIsSyncing(true);
-    setSyncStatus('جاري فحص وتحديث وترتيب بيانات الحافلات من سجل الملاحظات...');
-    
+  const normalizeArabicDigits = (input: string) =>
+    input
+      .replace(/[\u0660-\u0669]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 1632))
+      .replace(/[\u06F0-\u06F9]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 1728));
+
+  const extractValidatedPreviousBusesFromNotes = (
+    notes: string,
+    validBusOpNumbers: Set<string>
+  ): string[] => {
+    if (!notes || validBusOpNumbers.size === 0) return [];
+
+    let cleanNotes = normalizeArabicDigits(notes);
+
+    // 1. Exclude fleet auto-fill tags and serial numbers (رقم متسلسل / # / [تم جلب البيانات من سائق الأسطول...])
+    cleanNotes = cleanNotes.replace(/\[تم جلب البيانات من سائق الأسطول[^\]]*\]/g, ' ');
+    cleanNotes = cleanNotes.replace(/(?:ال?رقم\s*المتسلسل|الرقم\s*التسلسلي|رقم\s*متسلسل|متسلسل)\s*[:：#\-]*\s*\d+/g, ' ');
+    cleanNotes = cleanNotes.replace(/#\s*\d+/g, ' ');
+
+    // 2. Remove list item prefixes (e.g. "1- ", "2- ") at start of lines
+    cleanNotes = cleanNotes.replace(/(?:^|\n)\s*\d+\s*-\s*/g, '\n');
+
+    // 3. Remove standard dates and Arabic written dates
+    cleanNotes = cleanNotes.replace(/\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}/g, ' ');
+    cleanNotes = cleanNotes.replace(/\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}/g, ' ');
+    cleanNotes = cleanNotes.replace(/\d{1,2}\s+[\u0600-\u06FFa-zA-Z]+\s+\d{4}/g, ' ');
+
+    // 4. Remove vehicle plate strings
+    cleanNotes = cleanNotes.replace(/(?:رقم\s*)?(?:اللوحة|لوحة|اللوحه|لوحه)\s*[:：\-]*\s*[a-zA-Z\u0600-\u06FF\s\-]*?\d+/gi, ' ');
+
+    // 5. Remove labeled longer IDs (iqama, national ID, border, mobile, worker number)
+    cleanNotes = cleanNotes.replace(/(?:رقم\s*العامل|رقم\s*الإقامة|رقم\s*الاقامة|إقامة|اقامة|الإقامة|الاقامة|هوية|الهوية|حدود|الحدود|جوال|الجوال|هاتف|تلفون|موبايل)\s*[:：\-]*\s*\d[\d\s\-]{4,}/gi, ' ');
+
+    // 6. Remove Saudi mobile numbers (including spaced/dashed variants) and any standalone 5+ digit numbers
+    cleanNotes = cleanNotes.replace(/(?:\+?966|00966|0)?5\d(?:[\s\-]?\d){8}/g, ' ');
+    cleanNotes = cleanNotes.replace(/\d[\d\-]{4,}\d/g, ' ');
+
+    // 7. Match remaining standalone numbers and accept ONLY if they match an existing bus in the fleet
+    const extracted: string[] = [];
+    const digitMatches = cleanNotes.match(/(?<![\d.])\d+(?![\d.])/g);
+    if (digitMatches) {
+      digitMatches.forEach((raw) => {
+        const val = raw.trim();
+        if (!val) return;
+        if (validBusOpNumbers.has(val) && !extracted.includes(val)) {
+          extracted.push(val);
+        }
+      });
+    }
+
+    return extracted;
+  };
+
+  const previewSyncPreviousBuses = async () => {
+    setShowSyncConfirm(true);
+    setIsPreviewingSync(true);
+    setSyncPreviewItems([]);
+    setSyncPreviewTotalScanned(0);
+
     try {
-      const workersSnap = await getDocs(collection(db, 'workers'));
-      let batch = writeBatch(db);
-      let batchSize = 0;
-      let updatedCount = 0;
+      const [workersSnap, busesSnap] = await Promise.all([
+        getDocs(collection(db, 'workers')),
+        getDocs(collection(db, 'buses'))
+      ]);
+
+      const validBusOpNumbers = new Set<string>();
+      busesSnap.docs.forEach((bDoc) => {
+        const op = normalizeArabicDigits((bDoc.data().operationalNumber || '').toString()).trim();
+        if (op) validBusOpNumbers.add(op);
+      });
+
+      const previewList: Array<{
+        workerId: string;
+        workerNumber: string;
+        name: string;
+        currentPreviousBuses: string;
+        extractedBuses: string[];
+        newPreviousBuses: string;
+      }> = [];
+
       let totalCount = 0;
 
       for (const workerDoc of workersSnap.docs) {
@@ -647,112 +795,702 @@ export const AdminPanel: React.FC = () => {
 
         if (!notes) continue;
 
-        // --- ULTRA-ROBUST PARSING METHOD ---
-        let cleanNotes = notes;
+        const extracted = extractValidatedPreviousBusesFromNotes(notes, validBusOpNumbers);
+        if (extracted.length === 0) continue;
 
-        // 1. Convert all Arabic-Indic numbers (e.g., ٢٠٢٦, ٣١٦) to standard digits (e.g., 2026, 316)
-        cleanNotes = cleanNotes.replace(/[\u0660-\u0669]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 1632));
-
-        // 2. Remove any standard digit-based dates (e.g. YYYY/MM/DD, DD/MM/YYYY, DD-MM-YYYY, DD/MM/YY, etc.)
-        cleanNotes = cleanNotes.replace(/\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}/g, ''); // YYYY/MM/DD
-        cleanNotes = cleanNotes.replace(/\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}/g, ''); // DD/MM/YY or DD/MM/YYYY
-
-        // 3. Remove Arabic written dates (e.g. "11 مايو 2026", "22 مايو 2026")
-        cleanNotes = cleanNotes.replace(/\d{1,2}\s+[\u0600-\u06FFa-zA-Z]+\s+\d{4}/g, '');
-
-        // 4. Remove vehicle plates explicitly to avoid matching plate digits (e.g. "اللوحة: أ ر د 2411" or "لوحة أدق 2569")
-        // We match up to 20 alphabetic/spacing characters between "لوحة" and the digits to be completely clean
-        cleanNotes = cleanNotes.replace(/(اللوحة|لوحة|اللوحه|لوحه)\s*[:：-]*\s*[a-zA-Z\u0600-\u06FF\s]{0,20}\d+/gi, '');
-
-        // 5. Scan the remaining string for any sequences of digits (the actual bus numbers!)
-        const extracted: string[] = [];
-        const digitMatches = cleanNotes.match(/\d+/g);
-
-        if (digitMatches) {
-          digitMatches.forEach(numStr => {
-            const val = numStr.trim();
-            const num = parseInt(val, 10);
-            
-            // Exclude small index numbers like 1, 2, 3 corresponding to lists
-            // Exclude current/future year digits (e.g., 2020 to 2030) to skip any years that weren't captured by dates patterns
-            if (val.length >= 2 && val.length <= 4) {
-              if (num < 2020 || num > 2030) {
-                if (!extracted.includes(val)) {
-                  extracted.push(val);
-                }
-              }
-            }
-          });
-        }
-
-        // Parse current previousBuses and split cleanly
         const existingList = existingPreviousStr
           ? existingPreviousStr.split(/[\s,،\-]+/).map((item: string) => item.trim()).filter(Boolean)
           : [];
 
-        // Combine non-duplicated list values
         const mergedList = Array.from(new Set([...existingList, ...extracted]));
-
-        // Sort numerically (ascending order)
         mergedList.sort((a, b) => {
           const numA = parseInt(a, 10);
           const numB = parseInt(b, 10);
-          if (isNaN(numA) || isNaN(numB)) {
-            return a.localeCompare(b);
-          }
+          if (isNaN(numA) || isNaN(numB)) return a.localeCompare(b);
           return numA - numB;
         });
 
         const newPreviousBuses = mergedList.join(' - ');
-
-        // If the calculated string differs from current state, compile it to batch queue
         if (newPreviousBuses !== existingPreviousStr) {
-          batch.update(doc(db, 'workers', workerId), {
-            previousBuses: newPreviousBuses,
-            updatedAt: new Date().toISOString()
+          previewList.push({
+            workerId,
+            workerNumber: (workerData.workerNumber || '').toString(),
+            name: (workerData.name || 'بدون اسم').toString(),
+            currentPreviousBuses: existingPreviousStr,
+            extractedBuses: extracted,
+            newPreviousBuses
           });
-          updatedCount++;
-          batchSize++;
-
-          // Commit batch incrementally if we reach Firestore limit of 500 documents
-          if (batchSize >= 400) {
-            await batch.commit();
-            batch = writeBatch(db);
-            batchSize = 0;
-          }
         }
       }
 
-      // Commit remaining batch updates
+      setSyncPreviewTotalScanned(totalCount);
+      setSyncPreviewItems(previewList);
+    } catch (error) {
+      console.error('Error previewing previous buses sync:', error);
+      setShowSyncConfirm(false);
+      setShowResultModal({
+        type: 'error',
+        title: 'فشل فحص المعاينة',
+        message: 'حدث خطأ أثناء قراءة البيانات من قاعدة البيانات لعرض المعاينة.'
+      });
+    } finally {
+      setIsPreviewingSync(false);
+    }
+  };
+
+  const executeSyncPreviousBuses = async () => {
+    if (syncPreviewItems.length === 0) {
+      setShowSyncConfirm(false);
+      return;
+    }
+
+    setShowSyncConfirm(false);
+    setIsSyncing(true);
+    setSyncStatus('جاري حفظ تحديثات الحافلات السابقة المعتمدة في المعاينة...');
+    
+    try {
+      let batch = writeBatch(db);
+      let batchSize = 0;
+      let updatedCount = 0;
+
+      for (const item of syncPreviewItems) {
+        batch.update(doc(db, 'workers', item.workerId), {
+          previousBuses: item.newPreviousBuses,
+          updatedAt: new Date().toISOString()
+        });
+        updatedCount++;
+        batchSize++;
+
+        if (batchSize >= 400) {
+          await batch.commit();
+          batch = writeBatch(db);
+          batchSize = 0;
+        }
+      }
+
       if (batchSize > 0) {
         await batch.commit();
       }
 
-      if (updatedCount > 0) {
-        setSyncStatus(`تم بنجاح! تم استخراج وترتيب بيانات الحافلات السابقة لـ ${updatedCount} عمال من أصل ${totalCount}.`);
-        setShowResultModal({
-          type: 'success',
-          title: 'اكتمل التحديث بنجاح',
-          message: `تم نسخ وترتيب مصفوفة الحافلات السابقة لـ ${updatedCount} عمال بنجاح بناءً على الملاحظات وحفظ التغييرات في السحابة.`
-        });
-      } else {
-        setSyncStatus(`قاعدة البيانات محدثة ومطابقة بالكامل! (تم فحص ${totalCount} عمال ولم يستدعِ أي تعديلات).`);
-        setShowResultModal({
-          type: 'info',
-          title: 'البيانات متطابقة بالفعل',
-          message: 'كافة حقول "الحافلات السابقة" متطابقة تماماً ومحدثة بالفعل مع سجل الملاحظات لجميع العمال.'
-        });
-      }
+      setSyncStatus(`تم بنجاح! تم تحديث بيانات الحافلات السابقة لـ ${updatedCount} عامل من أصل ${syncPreviewTotalScanned} بعد المعاينة.`);
+      setShowResultModal({
+        type: 'success',
+        title: 'اكتمل التحديث بنجاح',
+        message: `تم حفظ التحديثات المعتمدة لـ ${updatedCount} عامل بنجاح بناءً على أرقام الحافلات الفعلية الموجودة في جدول الحافلات.`
+      });
+      setSyncPreviewItems([]);
     } catch (error) {
       console.error('Error syncing previous buses from notes:', error);
-      setSyncStatus('حدث خطأ أثناء فحص وتحديث البيانات من السحابة.');
+      setSyncStatus('حدث خطأ أثناء حفظ التحديثات في السحابة.');
       setShowResultModal({
         type: 'error',
         title: 'فشل التحديث',
-        message: 'حدث خطأ غير متوقع أثناء الاتصال بقاعدة البيانات السحابية. يرجى التحقق من جودة الاتصال بالإنترنت والمحاولة مجدداً.'
+        message: 'حدث خطأ غير متوقع أثناء الاتصال بقاعدة البيانات السحابية. يرجى المحاولة مجدداً.'
       });
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!cleanupUndoState) {
+      setCleanupUndoSecondsLeft(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const remaining = Math.max(0, Math.ceil((cleanupUndoState.expiresAt - Date.now()) / 1000));
+      setCleanupUndoSecondsLeft(remaining);
+      if (remaining <= 0) {
+        setCleanupUndoState(null);
+      }
+    };
+    updateRemaining();
+    const timer = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(timer);
+  }, [cleanupUndoState]);
+
+  const formatCountdownMMSS = (totalSeconds: number) => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const extractSerialsFromWorkerNotes = (notes: string, fleetSerial?: string) => {
+    const normalizedNotes = normalizeArabicDigits(notes || '');
+    const serialMatchesSet = new Set<string>();
+    const cleanFleetSerial = normalizeArabicDigits((fleetSerial || '').toString()).trim();
+    if (cleanFleetSerial) serialMatchesSet.add(cleanFleetSerial);
+
+    const serialPatterns = [
+      /(?:ال?رقم\s*المتسلسل|الرقم\s*التسلسلي|رقم\s*متسلسل|متسلسل)\s*[:：#\-]*\s*(\d+)/g,
+      /#\s*(\d+)/g,
+      /\[تم جلب البيانات من سائق الأسطول[^\]]*?(\d+)\]/g
+    ];
+    serialPatterns.forEach((regex) => {
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(normalizedNotes)) !== null) {
+        if (m[1]) serialMatchesSet.add(m[1].trim());
+      }
+    });
+    return serialMatchesSet;
+  };
+
+  const escapeRegExp = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const detectActualBusRecordOnWorker = (
+    workerData: Record<string, any>,
+    expectedSerial: string,
+    busIdToOpNumber: Map<string, string>
+  ): string | null => {
+    const cleanTarget = normalizeArabicDigits(expectedSerial).trim();
+    if (!cleanTarget) return null;
+
+    const currentBusOp = normalizeArabicDigits((workerData.assignedBusOperationalNumber || '').toString()).trim();
+    if (currentBusOp && currentBusOp === cleanTarget) {
+      return `العامل مرتبط حالياً بالحافلة رقم (${cleanTarget})`;
+    }
+
+    const currentBusId = (workerData.assignedBusId || '').toString().trim();
+    if (currentBusId) {
+      const mappedOp = busIdToOpNumber.get(currentBusId);
+      if (mappedOp && mappedOp === cleanTarget) {
+        return `معرف الحافلة المرتبط حالياً بالعامل يعود للحافلة رقم (${cleanTarget})`;
+      }
+    }
+
+    const rawNotes = normalizeArabicDigits((workerData.notes || '').toString());
+    if (rawNotes) {
+      const targetRegex = new RegExp(`(?<!\\d)${escapeRegExp(cleanTarget)}(?!\\d)`);
+      const lines = rawNotes.split(/\r?\n/);
+      let inBusHistorySection = false;
+
+      for (const line of lines) {
+        const trimmedLine = line.trim();
+        if (!trimmedLine) continue;
+
+        if (trimmedLine.includes('سجل الحافلات السابقة')) {
+          inBusHistorySection = true;
+          continue;
+        }
+        if (trimmedLine.startsWith('---') && !trimmedLine.includes('الحافلات السابقة')) {
+          inBusHistorySection = false;
+        }
+
+        // Remove fleet-driver serial phrases so they are never mistaken for a bus assignment line
+        const lineWithoutSerialTags = trimmedLine
+          .replace(/\[تم جلب البيانات من سائق الأسطول[^\]]*\]/g, ' ')
+          .replace(/(?:ال?رقم\s*المتسلسل|الرقم\s*التسلسلي|رقم\s*متسلسل|متسلسل)\s*[:：#\-]*\s*\d+/g, ' ')
+          .replace(/#\s*\d+/g, ' ');
+
+        const hasAssignmentKeyword =
+          inBusHistorySection ||
+          /(?:فك\s*ال?ارتباط|تم\s*ربط|ربط\s*ب?ال?حافل|تعيين\s*ال?حافل|عن\s*الحافلة|رقم\s*تشغيل|حافلة\s*(?:رقم)?)/i.test(
+            lineWithoutSerialTags
+          );
+
+        if (hasAssignmentKeyword && targetRegex.test(lineWithoutSerialTags)) {
+          return `وُجد سجل ارتباط/فك ارتباط فعلي بالحافلة (${cleanTarget}) في الملاحظات`;
+        }
+      }
+    }
+
+    if (Array.isArray(workerData.workHistory)) {
+      const targetRegex = new RegExp(`(?<!\\d)${escapeRegExp(cleanTarget)}(?!\\d)`);
+      for (const item of workerData.workHistory) {
+        const combined = normalizeArabicDigits(
+          `${item?.clientOrProject || ''} ${item?.workplace || ''} ${item?.role || ''} ${item?.notes || ''}`
+        );
+        if (
+          /(?:حافل|تشغيل|ارتباط|باص)/i.test(combined) &&
+          targetRegex.test(combined)
+        ) {
+          return `وُجد سجل ارتباط بالحافلة (${cleanTarget}) في سجل الأعمال السابقة`;
+        }
+      }
+    }
+
+    return null;
+  };
+
+  const openCleanupModal = async (preserveFeedback = false) => {
+    setShowCleanupModal(true);
+    setIsLoadingCleanup(true);
+    setCleanupFilter('all');
+    if (!preserveFeedback) {
+      setCleanupBackupDownloaded(false);
+      setCleanupBackupFilename(null);
+      setCleanupResult(null);
+      setCleanupUndoMessage(null);
+    }
+    setCleanupCopiedReport(false);
+    setCleanupRows([]);
+    setCleanupAllWorkers([]);
+    setCleanupSelectedIds(new Set());
+
+    try {
+      const [workersSnap, busesSnap] = await Promise.all([
+        getDocs(collection(db, 'workers')),
+        getDocs(collection(db, 'buses'))
+      ]);
+
+      const validBusOpNumbers = new Set<string>();
+      const busIdToOpNumber = new Map<string, string>();
+      busesSnap.docs.forEach((bDoc) => {
+        const op = normalizeArabicDigits((bDoc.data().operationalNumber || '').toString()).trim();
+        if (op) {
+          validBusOpNumbers.add(op);
+          busIdToOpNumber.set(bDoc.id, op);
+        }
+      });
+
+      const allWorkersList: Array<{
+        id: string;
+        workerNumber: string;
+        name: string;
+        previousBuses: string;
+        notes: string;
+      }> = [];
+
+      const rows: Array<{
+        workerId: string;
+        workerNumber: string;
+        name: string;
+        currentPreviousBuses: string;
+        noteNumbers: string[];
+        serialMatchesInNotes: string[];
+        hasRealBus: boolean;
+        category: 'serial_only' | 'real_bus' | 'unknown';
+        isApprovedTarget: boolean;
+        approvedExpectedSerial?: string;
+        reason: string;
+      }> = [];
+
+      const defaultSelected = new Set<string>();
+
+      const sortedWorkerDocs = [...workersSnap.docs].sort((a, b) => {
+        const numA = parseInt(normalizeArabicDigits((a.data().workerNumber || '').toString()), 10);
+        const numB = parseInt(normalizeArabicDigits((b.data().workerNumber || '').toString()), 10);
+        if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
+        return (a.data().workerNumber || '').toString().localeCompare((b.data().workerNumber || '').toString());
+      });
+
+      for (const workerDoc of sortedWorkerDocs) {
+        const data = workerDoc.data();
+        const workerNumber = normalizeArabicDigits((data.workerNumber || '').toString()).trim();
+        const name = (data.name || 'بدون اسم').toString().trim();
+        const notes = (data.notes || '').toString();
+        const existingPreviousRaw = (data.previousBuses || '').toString().trim();
+        const existingPreviousNormalized = normalizeArabicDigits(existingPreviousRaw).trim();
+        const fleetSerial = normalizeArabicDigits((data.fleetSerialNumber || '').toString()).trim();
+
+        allWorkersList.push({
+          id: workerDoc.id,
+          workerNumber,
+          name,
+          previousBuses: existingPreviousNormalized,
+          notes
+        });
+
+        if (!existingPreviousNormalized) continue;
+
+        const tokens = existingPreviousNormalized
+          .split(/[\s,،\-]+/)
+          .map((t) => t.trim())
+          .filter(Boolean);
+
+        if (tokens.length === 0) continue;
+
+        const normalizedNotes = normalizeArabicDigits(notes);
+        const noteNumbers = Array.from(new Set(normalizedNotes.match(/\d+/g) || []));
+        const serialMatchesSet = extractSerialsFromWorkerNotes(notes, fleetSerial);
+
+        const allAreRealBuses = tokens.every((t) => validBusOpNumbers.has(t));
+        const anyIsRealBus = tokens.some((t) => validBusOpNumbers.has(t));
+        const matchesSerialOnly = tokens.every((t) => serialMatchesSet.has(t)) && !anyIsRealBus;
+
+        const expectedApprovedSerial = APPROVED_CLEANUP_SERIALS[workerNumber];
+        const serialMatchesFromNotesOnly = extractSerialsFromWorkerNotes(notes);
+        const actualBusRecordReason = expectedApprovedSerial
+          ? detectActualBusRecordOnWorker(data, expectedApprovedSerial, busIdToOpNumber)
+          : null;
+
+        const isApprovedTarget = Boolean(
+          expectedApprovedSerial &&
+          existingPreviousNormalized === expectedApprovedSerial &&
+          serialMatchesFromNotesOnly.has(expectedApprovedSerial) &&
+          !actualBusRecordReason
+        );
+
+        let category: 'serial_only' | 'real_bus' | 'unknown';
+        let reason: string;
+
+        if (allAreRealBuses) {
+          category = 'real_bus';
+          if (expectedApprovedSerial) {
+            if (isApprovedTarget) {
+              reason = `معتمد يدوياً للمسح (استثناء تصادم الأرقام): القيمة (${expectedApprovedSerial}) تطابق الرقم المتسلسل في الملاحظات دون أي سجل ارتباط/فك ارتباط فعلي بالحافلة`;
+              defaultSelected.add(workerDoc.id);
+            } else {
+              const failParts: string[] = [];
+              if (existingPreviousNormalized !== expectedApprovedSerial) {
+                failParts.push(`القيمة الحالية (${existingPreviousNormalized}) لا تساوي (${expectedApprovedSerial})`);
+              }
+              if (!serialMatchesFromNotesOnly.has(expectedApprovedSerial)) {
+                failParts.push(`الرقم (${expectedApprovedSerial}) غير مطابق للرقم المتسلسل في الملاحظات`);
+              }
+              if (actualBusRecordReason) {
+                failParts.push(actualBusRecordReason);
+              }
+              reason = `مستثنى من القائمة المعتمدة: ${failParts.join(' · ')}`;
+            }
+          } else {
+            reason = 'القيمة موجودة كحافلة فعلية في جدول الحافلات';
+          }
+        } else if (matchesSerialOnly) {
+          category = 'serial_only';
+          if (isApprovedTarget) {
+            reason = `معتمد للمسح: القيمة (${expectedApprovedSerial}) تطابق الرقم المتسلسل في الملاحظات فقط دون أي سجل ارتباط/فك ارتباط فعلي بالحافلة`;
+            defaultSelected.add(workerDoc.id);
+          } else if (expectedApprovedSerial) {
+            const failParts: string[] = [];
+            if (existingPreviousNormalized !== expectedApprovedSerial) {
+              failParts.push(`القيمة الحالية (${existingPreviousNormalized}) لا تساوي (${expectedApprovedSerial})`);
+            }
+            if (!serialMatchesFromNotesOnly.has(expectedApprovedSerial)) {
+              failParts.push(`الرقم (${expectedApprovedSerial}) غير مطابق للرقم المتسلسل في الملاحظات`);
+            }
+            if (actualBusRecordReason) {
+              failParts.push(actualBusRecordReason);
+            }
+            reason = `مستثنى من القائمة المعتمدة: ${failParts.join(' · ')}`;
+          } else {
+            reason = 'رقم متسلسل فقط — خارج قائمة الـ 11 المعتمدة حالياً (لا يُمس)';
+          }
+        } else {
+          category = 'unknown';
+          if (expectedApprovedSerial) {
+            const failParts: string[] = [];
+            if (existingPreviousNormalized !== expectedApprovedSerial) {
+              failParts.push(`القيمة الحالية (${existingPreviousNormalized}) لا تساوي المتوقع (${expectedApprovedSerial}) وحدها`);
+            }
+            if (!serialMatchesFromNotesOnly.has(expectedApprovedSerial)) {
+              failParts.push(`الرقم (${expectedApprovedSerial}) غير مطابق للرقم المتسلسل في الملاحظات`);
+            }
+            if (actualBusRecordReason) {
+              failParts.push(actualBusRecordReason);
+            }
+            reason = `مستثنى من القائمة المعتمدة: ${failParts.join(' · ')}`;
+          } else {
+            reason = anyIsRealBus
+              ? 'قيمة مختلطة تحتوي على حافلة فعلية وقيمة أخرى غير مطابقة لجدول الحافلات'
+              : 'قيمة غير موجودة في جدول الحافلات ولا تطابق رقماً متسلسلاً في الملاحظات';
+          }
+        }
+
+        rows.push({
+          workerId: workerDoc.id,
+          workerNumber,
+          name,
+          currentPreviousBuses: existingPreviousNormalized,
+          noteNumbers,
+          serialMatchesInNotes: Array.from(serialMatchesSet),
+          hasRealBus: anyIsRealBus,
+          category,
+          isApprovedTarget,
+          approvedExpectedSerial: expectedApprovedSerial,
+          reason
+        });
+      }
+
+      setCleanupAllWorkers(allWorkersList);
+      setCleanupRows(rows);
+      setCleanupSelectedIds(defaultSelected);
+    } catch (error) {
+      console.error('Error loading cleanup preview:', error);
+      setShowCleanupModal(false);
+      setShowResultModal({
+        type: 'error',
+        title: 'تعذر تحميل المعاينة',
+        message: 'حدث خطأ أثناء قراءة بيانات العمال والحافلات لعرض معاينة التنظيف.'
+      });
+    } finally {
+      setIsLoadingCleanup(false);
+    }
+  };
+
+  const handleDownloadCleanupBackup = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const exportRows = cleanupAllWorkers.map((w) => ({
+        'رقم العامل': w.workerNumber || '',
+        'الاسم': w.name || '',
+        'قيمة previousBuses الحالية': w.previousBuses || '',
+        'الملاحظات': w.notes || ''
+      }));
+
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(exportRows);
+      XLSX.utils.book_append_sheet(wb, ws, 'النسخة الاحتياطية');
+
+      const dateStr = normalizeArabicDigits(new Date().toISOString().split('T')[0]);
+      const filename = `previous-buses-backup-${dateStr}.xlsx`;
+      XLSX.writeFile(wb, filename);
+
+      setCleanupBackupDownloaded(true);
+      setCleanupBackupFilename(filename);
+    } catch (error) {
+      console.error('Error exporting previous buses backup:', error);
+      setShowResultModal({
+        type: 'error',
+        title: 'فشل تنزيل النسخة الاحتياطية',
+        message: 'حدث خطأ أثناء إنشاء ملف Excel للنسخة الاحتياطية.'
+      });
+    }
+  };
+
+  const handleToggleCleanupRow = (workerId: string, isApprovedTarget: boolean) => {
+    if (!isApprovedTarget) return;
+    setCleanupSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(workerId)) next.delete(workerId);
+      else next.add(workerId);
+      return next;
+    });
+  };
+
+  const executeApprovedCleanup = async () => {
+    if (!cleanupBackupDownloaded || cleanupSelectedIds.size === 0 || isExecutingCleanup) return;
+    setIsExecutingCleanup(true);
+    setCleanupUndoMessage(null);
+
+    try {
+      const [workersSnap, busesSnap] = await Promise.all([
+        getDocs(collection(db, 'workers')),
+        getDocs(collection(db, 'buses'))
+      ]);
+
+      const busIdToOpNumber = new Map<string, string>();
+      busesSnap.docs.forEach((bDoc) => {
+        const op = normalizeArabicDigits((bDoc.data().operationalNumber || '').toString()).trim();
+        if (op) busIdToOpNumber.set(bDoc.id, op);
+      });
+
+      let totalWithPreviousBusesBefore = 0;
+      const batch = writeBatch(db);
+      const undoItems: Array<{
+        workerId: string;
+        workerNumber: string;
+        name: string;
+        previousBuses: string;
+        previousFleetSerialNumber: string;
+      }> = [];
+      const skipped: Array<{
+        workerNumber: string;
+        name: string;
+        currentPreviousBuses: string;
+        expectedSerial: string;
+        reason: string;
+      }> = [];
+
+      const nowIso = new Date().toISOString();
+
+      const sortedWorkerDocs = [...workersSnap.docs].sort((a, b) => {
+        const numA = parseInt(normalizeArabicDigits((a.data().workerNumber || '').toString()), 10);
+        const numB = parseInt(normalizeArabicDigits((b.data().workerNumber || '').toString()), 10);
+        if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
+        return (a.data().workerNumber || '').toString().localeCompare((b.data().workerNumber || '').toString());
+      });
+
+      for (const workerDoc of sortedWorkerDocs) {
+        const data = workerDoc.data();
+        const workerNumber = normalizeArabicDigits((data.workerNumber || '').toString()).trim();
+        const name = (data.name || 'بدون اسم').toString().trim();
+        const notes = (data.notes || '').toString();
+        const rawPrev = (data.previousBuses || '').toString().trim();
+        const normalizedPrev = normalizeArabicDigits(rawPrev).trim();
+
+        if (normalizedPrev) {
+          totalWithPreviousBusesBefore++;
+        }
+
+        const expectedSerial = APPROVED_CLEANUP_SERIALS[workerNumber];
+        if (!expectedSerial) continue;
+
+        // Manual allowlist verification (intentionally bypasses "exists in buses" check per admin override):
+        // 1) current previousBuses == expectedSerial (alone, no other numbers)
+        // 2) serial in notes == expectedSerial
+        // 3) NO actual assignment/unassignment record with that bus in worker's data
+        const serialsInNotes = extractSerialsFromWorkerNotes(notes);
+        const matchesExactValue = normalizedPrev === expectedSerial;
+        const existsAsSerialInNotes = serialsInNotes.has(expectedSerial);
+        const actualBusRecordReason = detectActualBusRecordOnWorker(data, expectedSerial, busIdToOpNumber);
+
+        if (!matchesExactValue || !existsAsSerialInNotes || actualBusRecordReason) {
+          const failReasons: string[] = [];
+          if (!matchesExactValue) {
+            failReasons.push(`القيمة الحالية (${normalizedPrev || 'فارغ'}) لا تساوي المتوقع (${expectedSerial}) وحدها`);
+          }
+          if (!existsAsSerialInNotes) {
+            failReasons.push(`الرقم (${expectedSerial}) غير مطابق للرقم المتسلسل المكتوب في الملاحظة`);
+          }
+          if (actualBusRecordReason) {
+            failReasons.push(actualBusRecordReason);
+          }
+          skipped.push({
+            workerNumber,
+            name,
+            currentPreviousBuses: normalizedPrev || 'فارغ',
+            expectedSerial,
+            reason: failReasons.join(' · ')
+          });
+          continue;
+        }
+
+        if (!cleanupSelectedIds.has(workerDoc.id)) continue;
+
+        // Transfer serial to fleetSerialNumber and clear ONLY previousBuses in a single batch (notes untouched)
+        batch.update(doc(db, 'workers', workerDoc.id), {
+          fleetSerialNumber: expectedSerial,
+          previousBuses: '',
+          updatedAt: nowIso
+        });
+
+        undoItems.push({
+          workerId: workerDoc.id,
+          workerNumber,
+          name,
+          previousBuses: rawPrev,
+          previousFleetSerialNumber: (data.fleetSerialNumber || '').toString()
+        });
+      }
+
+      if (undoItems.length > 0) {
+        await batch.commit();
+
+        const actorEmail = auth.currentUser?.email || 'admin';
+        const remainingCount = Math.max(0, totalWithPreviousBusesBefore - undoItems.length);
+        try {
+          await setDoc(
+            doc(db, 'settings', 'app'),
+            {
+              cleanupActivityLogs: arrayUnion({
+                action: 'cleanup_previous_buses_group_a',
+                actorEmail,
+                executedAt: nowIso,
+                wipedCount: undoItems.length,
+                remainingCount,
+                skippedCount: skipped.length,
+                workerNumbers: undoItems.map((u) => u.workerNumber)
+              })
+            },
+            { merge: true }
+          );
+        } catch (logErr) {
+          console.warn('Could not write cleanup activity log:', logErr);
+        }
+
+        setCleanupUndoState({
+          items: undoItems,
+          expiresAt: Date.now() + 5 * 60 * 1000
+        });
+        setCleanupResult({
+          wipedCount: undoItems.length,
+          remainingCount,
+          skipped
+        });
+        void queryClient.invalidateQueries();
+        await openCleanupModal(true);
+      } else {
+        setCleanupResult({
+          wipedCount: 0,
+          remainingCount: totalWithPreviousBusesBefore,
+          skipped
+        });
+      }
+    } catch (error) {
+      console.error('Error executing approved cleanup:', error);
+      setShowResultModal({
+        type: 'error',
+        title: 'فشل تنفيذ التنظيف',
+        message: 'حدث خطأ أثناء تنفيذ المسح في قاعدة البيانات. لم يتم تعديل السجلات.'
+      });
+    } finally {
+      setIsExecutingCleanup(false);
+    }
+  };
+
+  const handleUndoApprovedCleanup = async () => {
+    if (!cleanupUndoState || Date.now() > cleanupUndoState.expiresAt || isUndoingCleanup) return;
+    setIsUndoingCleanup(true);
+
+    try {
+      const batch = writeBatch(db);
+      const nowIso = new Date().toISOString();
+
+      for (const item of cleanupUndoState.items) {
+        batch.update(doc(db, 'workers', item.workerId), {
+          previousBuses: item.previousBuses,
+          fleetSerialNumber: item.previousFleetSerialNumber,
+          updatedAt: nowIso
+        });
+      }
+
+      await batch.commit();
+
+      try {
+        await setDoc(
+          doc(db, 'settings', 'app'),
+          {
+            cleanupActivityLogs: arrayUnion({
+              action: 'undo_cleanup_previous_buses_group_a',
+              actorEmail: auth.currentUser?.email || 'admin',
+              executedAt: nowIso,
+              restoredCount: cleanupUndoState.items.length,
+              workerNumbers: cleanupUndoState.items.map((u) => u.workerNumber)
+            })
+          },
+          { merge: true }
+        );
+      } catch (logErr) {
+        console.warn('Could not write undo activity log:', logErr);
+      }
+
+      const restoredCount = cleanupUndoState.items.length;
+      setCleanupUndoState(null);
+      setCleanupResult(null);
+      setCleanupUndoMessage(`تم التراجع بنجاح واستعادة previousBuses لـ ${restoredCount} عمال.`);
+      void queryClient.invalidateQueries();
+      if (showCleanupModal) {
+        await openCleanupModal(true);
+      }
+    } catch (error) {
+      console.error('Error undoing cleanup:', error);
+      setShowResultModal({
+        type: 'error',
+        title: 'فشل التراجع',
+        message: 'تعذر استعادة القيم السابقة. يمكنك الاستعادة من ملف النسخة الاحتياطية Excel.'
+      });
+    } finally {
+      setIsUndoingCleanup(false);
+    }
+  };
+
+  const handleCopyCleanupReport = async () => {
+    const header = '| رقم العامل | الاسم | القيمة الحالية في previousBuses | الأرقام الموجودة في الملاحظات | تطابق رقماً متسلسلاً؟ | حافلة فعلية؟ | التصنيف |\n|---|---|---|---|---|---|---|';
+    const lines = cleanupRows.map((r) => {
+      const catLabel = r.category === 'serial_only' ? '(أ) رقم متسلسل فقط' : r.category === 'real_bus' ? '(ب) حافلة فعلية' : '(ج) غير محدد';
+      const notesNums = r.noteNumbers.length > 0 ? r.noteNumbers.join(', ') : '—';
+      const isSerial = r.serialMatchesInNotes.length > 0 && r.currentPreviousBuses.split(/[\s,،\-]+/).some((t) => r.serialMatchesInNotes.includes(t)) ? 'نعم' : 'لا';
+      const isBus = r.hasRealBus ? 'نعم' : 'لا';
+      return `| ${r.workerNumber || '—'} | ${r.name} | ${r.currentPreviousBuses} | ${notesNums} | ${isSerial} | ${isBus} | ${catLabel} |`;
+    });
+    const text = [header, ...lines].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCleanupCopiedReport(true);
+      setTimeout(() => setCleanupCopiedReport(false), 2500);
+    } catch {
+      // ignore clipboard denial
     }
   };
 
@@ -1089,14 +1827,39 @@ export const AdminPanel: React.FC = () => {
                )}
              </div>
            </div>
-           <button 
-             onClick={() => setShowSyncConfirm(true)}
-             disabled={isSyncing}
-             className="bg-indigo-600 text-white px-6 py-3.5 rounded-2xl font-black text-xs hover:bg-indigo-700 transition-all flex items-center gap-2 shadow-lg shadow-indigo-100 disabled:opacity-50 flex-shrink-0 w-full md:w-auto justify-center cursor-pointer active:scale-[0.98]"
-           >
-             <Settings className="w-4 h-4" /> تحديث الحافلات السابقة من الملاحظات
-           </button>
-         </div>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-shrink-0 w-full md:w-auto">
+              <button 
+                onClick={() => openCleanupModal(false)}
+                disabled={isSyncing || isPreviewingSync || isLoadingCleanup}
+                className="bg-amber-600 text-white px-5 py-3.5 min-h-[44px] rounded-2xl font-black text-xs hover:bg-amber-700 transition-all flex items-center gap-2 shadow-lg shadow-amber-100 disabled:opacity-50 justify-center cursor-pointer active:scale-[0.98]"
+              >
+                <AlertTriangle className="w-4 h-4" /> تنظيف الحافلات السابقة
+              </button>
+              <button 
+                onClick={previewSyncPreviousBuses}
+                disabled={isSyncing || isPreviewingSync}
+                className="bg-indigo-600 text-white px-5 py-3.5 min-h-[44px] rounded-2xl font-black text-xs hover:bg-indigo-700 transition-all flex items-center gap-2 shadow-lg shadow-indigo-100 disabled:opacity-50 justify-center cursor-pointer active:scale-[0.98]"
+              >
+                <Settings className="w-4 h-4" /> تحديث الحافلات السابقة من الملاحظات (معاينة)
+              </button>
+            </div>
+          </div>
+          {cleanupUndoState && cleanupUndoSecondsLeft > 0 && (
+            <div className="mt-4 pt-4 border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3 relative z-10">
+              <span className="text-xs font-black text-emerald-800">
+                تم مسح {cleanupUndoState.items.length} قيمة من الحافلات السابقة — زر التراجع متاح لمدة {formatCountdownMMSS(cleanupUndoSecondsLeft)}
+              </span>
+              <button
+                type="button"
+                onClick={handleUndoApprovedCleanup}
+                disabled={isUndoingCleanup}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>{isUndoingCleanup ? 'جارٍ التراجع...' : `تراجع (${formatCountdownMMSS(cleanupUndoSecondsLeft)})`}</span>
+              </button>
+            </div>
+          )}
          <div className="absolute inset-0 pointer-events-none opacity-[0.015] bg-[radial-gradient(#000_1px,transparent_1px)] [background-size:12px_12px]" />
       </div>
 
@@ -1284,47 +2047,565 @@ export const AdminPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Sync Confirmation Modal */}
+      {/* Sync Preview & Confirmation Modal */}
       {showSyncConfirm && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
           <motion.div 
-            initial={{ opacity: 0, scale: 0.9 }}
+            initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-surface p-8 rounded-[40px] shadow-2xl border border-border max-w-lg w-full text-center relative overflow-hidden"
+            className="bg-surface p-6 sm:p-7 rounded-3xl shadow-2xl border border-border max-w-2xl w-full max-h-[85vh] flex flex-col relative overflow-hidden"
             dir="rtl"
           >
-            <div className="w-20 h-20 bg-indigo-50 text-indigo-600 rounded-3xl flex items-center justify-center mx-auto mb-6 shadow-inner border border-indigo-100">
-               <RefreshCw className="w-10 h-10 animate-spin" />
-            </div>
-            <h3 className="text-2xl font-black text-text-main mb-3">تحديث وترتيب الحافلات السابقة؟</h3>
-            <p className="text-text-muted font-bold text-sm leading-relaxed mb-8">
-              هل أنت متأكد من رغبتك في تحديث وترتيب بيانات الحافلات السابقة لجميع العمال بناءً على حقل الملاحظات وسجلات الفك والتركيب السابقة الخاصة بكل عامل؟
-              <br />
-              <span className="text-indigo-600 font-extrabold mt-2 block bg-indigo-50/50 py-2.5 px-4 rounded-xl border border-indigo-100/50 text-xs">
-                سيقوم هذا الإجراء تلقائياً بجمع وتصفية وترتيب أرقام الحافلات السابقة لكل عامل بشكل صحيح.
-              </span>
-            </p>
-            
-            <div className="flex flex-col gap-3">
-              <button 
-                onClick={executeSyncPreviousBuses}
-                className="w-full bg-indigo-600 text-white py-4 rounded-2xl font-black text-sm hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100 active:scale-95 cursor-pointer"
-              >
-                تأكيد التحديث والترتيب الآن
-              </button>
-              <button 
-                onClick={() => setShowSyncConfirm(false)}
-                className="w-full bg-slate-50 text-text-main py-4 rounded-2xl font-black text-sm hover:bg-slate-100 transition-all border border-border active:scale-95 cursor-pointer"
-              >
-                إلغاء التحديث
-              </button>
+            <div className="flex items-center justify-between gap-3 pb-4 border-b border-border shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center border border-indigo-100 shrink-0">
+                  <RefreshCw className={`w-5 h-5 ${isPreviewingSync ? 'animate-spin' : ''}`} />
+                </div>
+                <div>
+                  <h3 className="text-lg font-black text-text-main">معاينة تحديث الحافلات السابقة من الملاحظات</h3>
+                  <p className="text-xs font-bold text-text-muted">
+                    معاينة فقط: لن يُحفظ أي تعديل في قاعدة البيانات حتى تضغط «تأكيد»
+                  </p>
+                </div>
+              </div>
             </div>
 
-            {/* Decorative background circle */}
-            <div className="absolute top-0 right-0 w-32 h-32 bg-indigo-500/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2" />
+            <div className="py-4 overflow-y-auto flex-1 space-y-3">
+              {isPreviewingSync ? (
+                <div className="py-10 text-center space-y-2">
+                  <RefreshCw className="w-7 h-7 animate-spin text-indigo-600 mx-auto" />
+                  <p className="text-sm font-bold text-text-muted">
+                    جاري فحص الملاحظات ومطابقة الأرقام مع جدول الحافلات الفعلي...
+                  </p>
+                </div>
+              ) : syncPreviewItems.length === 0 ? (
+                <div className="py-8 px-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 text-center space-y-1.5">
+                  <CheckCircle className="w-8 h-8 text-emerald-600 mx-auto" />
+                  <p className="text-sm font-black text-emerald-900">
+                    لا توجد إضافات جديدة مطلوبة
+                  </p>
+                  <p className="text-xs font-bold text-emerald-700">
+                    تم فحص {syncPreviewTotalScanned} عامل؛ جميع أرقام الحافلات الفعلية المذكورة في الملاحظات مضافة بالفعل أو لا توجد أرقام حافلات صالحة.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="px-3.5 py-2.5 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs font-bold text-indigo-900">
+                    تم فحص {syncPreviewTotalScanned} عامل: سيتم تحديث <span className="font-black">{syncPreviewItems.length}</span> سجل بأرقام حافلات مطابقة لجدول الحافلات فقط (مع استثناء الأرقام المتسلسلة، الجوال، الإقامة، واللوحات).
+                  </div>
+                  <div className="border border-border rounded-2xl overflow-hidden">
+                    <table className="w-full text-right text-xs">
+                      <thead className="bg-background text-text-muted font-black border-b border-border">
+                        <tr>
+                          <th className="p-3">العامل</th>
+                          <th className="p-3">القيمة الحالية</th>
+                          <th className="p-3">حافلات مستخرجة</th>
+                          <th className="p-3">القيمة بعد التحديث</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {syncPreviewItems.map((item) => (
+                          <tr key={item.workerId} className="hover:bg-background/50">
+                            <td className="p-3">
+                              <div className="font-black text-text-main">{item.name}</div>
+                              <div className="text-xs text-text-muted font-mono">#{item.workerNumber || '—'}</div>
+                            </td>
+                            <td className="p-3 font-mono text-text-muted">
+                              {item.currentPreviousBuses || 'فارغ'}
+                            </td>
+                            <td className="p-3 font-mono font-bold text-indigo-700">
+                              {item.extractedBuses.join(' - ')}
+                            </td>
+                            <td className="p-3 font-mono font-black text-emerald-700">
+                              {item.newPreviousBuses}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 pt-4 border-t border-border shrink-0">
+              {!isPreviewingSync && syncPreviewItems.length > 0 && (
+                <button 
+                  type="button"
+                  onClick={executeSyncPreviousBuses}
+                  className="flex-1 bg-indigo-600 text-white py-3 rounded-xl font-black text-sm hover:bg-indigo-700 transition-all shadow-md cursor-pointer"
+                >
+                  تأكيد وحفظ التغييرات ({syncPreviewItems.length})
+                </button>
+              )}
+              <button 
+                type="button"
+                onClick={() => setShowSyncConfirm(false)}
+                className={`${syncPreviewItems.length > 0 && !isPreviewingSync ? 'px-6' : 'w-full'} bg-background text-text-main py-3 rounded-xl font-black text-sm hover:bg-slate-100 transition-all border border-border cursor-pointer`}
+              >
+                {syncPreviewItems.length > 0 && !isPreviewingSync ? 'إلغاء' : 'إغلاق'}
+              </button>
+            </div>
           </motion.div>
         </div>
       )}
+
+      {/* Previous Buses Cleanup Preview Modal (Step 2 & Step 4 — Read-only Preview Phase) */}
+      {showCleanupModal && (() => {
+        const countAll = cleanupRows.length;
+        const countA = cleanupRows.filter((r) => r.category === 'serial_only').length;
+        const countB = cleanupRows.filter((r) => r.category === 'real_bus').length;
+        const countC = cleanupRows.filter((r) => r.category === 'unknown').length;
+
+        const filteredCleanupRows = cleanupFilter === 'all'
+          ? cleanupRows
+          : cleanupRows.filter((r) => r.category === cleanupFilter);
+
+        const selectedCount = cleanupSelectedIds.size;
+        const unchangedCount = Math.max(0, countAll - selectedCount);
+
+        return (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-2 sm:p-4 bg-background/80 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              className="bg-surface w-full max-w-5xl max-h-[92vh] rounded-3xl shadow-2xl border border-border flex flex-col overflow-hidden"
+              dir="rtl"
+            >
+              {/* Header */}
+              <div className="px-5 py-4 sm:px-6 border-b border-border flex items-start justify-between gap-3 shrink-0 bg-surface">
+                <div>
+                  <h3 className="text-lg sm:text-xl font-black text-text-main">
+                    تنظيف الحافلات السابقة
+                  </h3>
+                  <p className="text-xs sm:text-sm font-bold text-text-muted mt-0.5">
+                    معاينة فقط: لا يُحفظ شيء قبل التأكيد
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCleanupModal(false)}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-text-muted hover:bg-background transition-colors cursor-pointer"
+                  aria-label="إغلاق"
+                >
+                  <XCircle className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Stepper Bar: نسخة احتياطية ← معاينة ← تأكيد */}
+              <div className="px-5 py-3 sm:px-6 bg-background/60 border-b border-border shrink-0">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs sm:text-sm font-black">
+                  <div
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border ${
+                      cleanupBackupDownloaded
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                        : 'bg-primary text-white border-primary'
+                    }`}
+                  >
+                    {cleanupBackupDownloaded ? (
+                      <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <span className="font-mono">1</span>
+                    )}
+                    <span>نسخة احتياطية</span>
+                  </div>
+
+                  <span className="text-text-muted">←</span>
+
+                  <div
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border ${
+                      cleanupResult && cleanupResult.wipedCount > 0
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                        : cleanupBackupDownloaded
+                        ? 'bg-primary text-white border-primary'
+                        : 'bg-surface text-text-muted border-border'
+                    }`}
+                  >
+                    {cleanupResult && cleanupResult.wipedCount > 0 ? (
+                      <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <span className="font-mono">2</span>
+                    )}
+                    <span>معاينة</span>
+                  </div>
+
+                  <span className="text-text-muted">←</span>
+
+                  <div
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border ${
+                      cleanupResult && cleanupResult.wipedCount > 0
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                        : 'bg-surface text-text-muted border-border opacity-75'
+                    }`}
+                  >
+                    {cleanupResult && cleanupResult.wipedCount > 0 ? (
+                      <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <span className="font-mono">3</span>
+                    )}
+                    <span>تأكيد</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Scrollable Content */}
+              <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-4">
+                {/* Backup Alert Banner (Step 4) */}
+                {cleanupBackupDownloaded ? (
+                  <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
+                      <div className="text-xs sm:text-sm font-black">
+                        <span>تم تنزيل النسخة الاحتياطية</span>
+                        {cleanupBackupFilename && (
+                          <span className="block sm:inline sm:mr-2 font-mono text-xs text-emerald-700 font-bold" dir="ltr">
+                            ({cleanupBackupFilename})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDownloadCleanupBackup}
+                      disabled={isLoadingCleanup || cleanupAllWorkers.length === 0}
+                      className="min-h-[44px] px-4 py-2 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>إعادة تنزيل Excel</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+                      <span className="text-xs sm:text-sm font-black">
+                        نزّل نسخة احتياطية قبل أي مسح
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDownloadCleanupBackup}
+                      disabled={isLoadingCleanup || cleanupAllWorkers.length === 0}
+                      className="min-h-[44px] px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>تنزيل Excel بالقيم الحالية</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Post-Cleanup Result & 5-Minute Undo Banner */}
+                {cleanupResult && (
+                  <div className="space-y-3">
+                    <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <div className="text-xs sm:text-sm font-black">
+                            تم مسح {cleanupResult.wipedCount} قيمة · بقي {cleanupResult.remainingCount} دون تغيير
+                          </div>
+                          <p className="text-xs font-bold text-emerald-800">
+                            تم نقل الرقم المتسلسل إلى حقل fleetSerialNumber دون تعديل نص الملاحظات، وتم تسجيل الإجراء في سجل النشاط.
+                          </p>
+                        </div>
+                      </div>
+                      {cleanupUndoState && cleanupUndoSecondsLeft > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleUndoApprovedCleanup}
+                          disabled={isUndoingCleanup}
+                          className="min-h-[44px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                          <span>
+                            {isUndoingCleanup ? 'جارٍ التراجع...' : `تراجع (${formatCountdownMMSS(cleanupUndoSecondsLeft)})`}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {cleanupResult.skipped.length > 0 && (
+                      <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 space-y-2">
+                        <div className="text-xs sm:text-sm font-black flex items-center gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                          <span>تم استثناء {cleanupResult.skipped.length} عامل لعدم استيفاء شروط التحقق:</span>
+                        </div>
+                        <ul className="space-y-1 text-xs font-bold pr-5 list-disc">
+                          {cleanupResult.skipped.map((s) => (
+                            <li key={s.workerNumber}>
+                              عامل #{s.workerNumber} ({s.name}): {s.reason}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {cleanupUndoMessage && (
+                  <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-blue-900 text-xs sm:text-sm font-black flex items-center gap-2">
+                    <RotateCcw className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>{cleanupUndoMessage}</span>
+                  </div>
+                )}
+
+                {isLoadingCleanup ? (
+                  /* Loading Skeleton */
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      {[1, 2, 3, 4].map((i) => (
+                        <div key={i} className="h-20 rounded-2xl bg-slate-100 animate-pulse border border-border" />
+                      ))}
+                    </div>
+                    <div className="rounded-2xl border border-border overflow-hidden divide-y divide-border">
+                      {[1, 2, 3, 4, 5].map((i) => (
+                        <div key={i} className="p-4 flex items-center gap-4 bg-surface">
+                          <div className="w-6 h-6 rounded bg-slate-100 animate-pulse" />
+                          <div className="flex-1 space-y-2">
+                            <div className="h-4 w-40 rounded bg-slate-100 animate-pulse" />
+                            <div className="h-3 w-24 rounded bg-slate-100 animate-pulse" />
+                          </div>
+                          <div className="h-6 w-16 rounded-full bg-slate-100 animate-pulse" />
+                          <div className="h-6 w-20 rounded bg-slate-100 animate-pulse" />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : cleanupRows.length === 0 ? (
+                  /* Empty State */
+                  <div className="py-12 px-6 rounded-3xl border border-emerald-200 bg-emerald-50/50 text-center space-y-2">
+                    <CheckCircle className="w-10 h-10 text-emerald-600 mx-auto" />
+                    <p className="text-base font-black text-emerald-900">
+                      لا توجد قيم خاطئة، كل شيء سليم
+                    </p>
+                    <p className="text-xs font-bold text-emerald-700">
+                      لا توجد أي سجلات عمال تحتوي على قيم في حقل الحافلات السابقة تحتاج إلى مراجعة.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {/* 4 Filter Cards with Live Counts */}
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setCleanupFilter('all')}
+                        className={`min-h-[44px] p-3.5 rounded-2xl text-right transition-all cursor-pointer bg-surface ${
+                          cleanupFilter === 'all'
+                            ? 'border-[1.5px] border-primary ring-2 ring-primary/10'
+                            : 'border border-border hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-text-muted">الكل</div>
+                        <div className="text-xl font-black font-mono text-text-main mt-1">{countAll}</div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setCleanupFilter('serial_only')}
+                        className={`min-h-[44px] p-3.5 rounded-2xl text-right transition-all cursor-pointer bg-surface ${
+                          cleanupFilter === 'serial_only'
+                            ? 'border-[1.5px] border-red-500 ring-2 ring-red-500/10'
+                            : 'border border-border hover:border-red-200'
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-red-700">(أ) رقم متسلسل فقط</div>
+                        <div className="text-xl font-black font-mono text-red-600 mt-1">{countA}</div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setCleanupFilter('real_bus')}
+                        className={`min-h-[44px] p-3.5 rounded-2xl text-right transition-all cursor-pointer bg-surface ${
+                          cleanupFilter === 'real_bus'
+                            ? 'border-[1.5px] border-emerald-500 ring-2 ring-emerald-500/10'
+                            : 'border border-border hover:border-emerald-200'
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-emerald-700">(ب) حافلة فعلية</div>
+                        <div className="text-xl font-black font-mono text-emerald-600 mt-1">{countB}</div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setCleanupFilter('unknown')}
+                        className={`min-h-[44px] p-3.5 rounded-2xl text-right transition-all cursor-pointer bg-surface ${
+                          cleanupFilter === 'unknown'
+                            ? 'border-[1.5px] border-amber-500 ring-2 ring-amber-500/10'
+                            : 'border border-border hover:border-amber-200'
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-amber-700">(ج) غير محدد</div>
+                        <div className="text-xl font-black font-mono text-amber-600 mt-1">{countC}</div>
+                      </button>
+                    </div>
+
+                    {/* Preview Table */}
+                    <div className="border border-border rounded-2xl overflow-x-auto bg-surface">
+                      <table className="w-full text-right text-xs sm:text-sm">
+                        <thead className="bg-background border-b border-border text-text-muted font-black text-xs">
+                          <tr>
+                            <th className="p-3 w-14 text-center">تحديد</th>
+                            <th className="p-3">العامل</th>
+                            <th className="p-3">القيمة الحالية</th>
+                            <th className="p-3">بعد التنظيف</th>
+                            <th className="p-3">السبب</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {filteredCleanupRows.length === 0 ? (
+                            <tr>
+                              <td colSpan={5} className="p-8 text-center text-xs font-bold text-text-muted">
+                                لا توجد سجلات ضمن هذه الفئة.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredCleanupRows.map((row) => {
+                              const isDisabled = !row.isApprovedTarget;
+                              const isChecked = row.isApprovedTarget && cleanupSelectedIds.has(row.workerId);
+                              const afterValue = isChecked ? 'فارغ' : row.currentPreviousBuses;
+
+                              let badgeText = 'لا يُمس';
+                              let badgeClass = 'bg-emerald-100 text-emerald-800 border-emerald-200';
+                              if (isChecked) {
+                                badgeText = 'سيُمسح';
+                                badgeClass = 'bg-red-100 text-red-800 border-red-200';
+                              } else if (row.category === 'real_bus') {
+                                badgeText = 'لا يُمس';
+                                badgeClass = 'bg-emerald-100 text-emerald-800 border-emerald-200';
+                              } else if (row.category === 'unknown') {
+                                badgeText = 'قرارك';
+                                badgeClass = 'bg-amber-100 text-amber-800 border-amber-200';
+                              }
+
+                              return (
+                                <tr
+                                  key={row.workerId}
+                                  className={`transition-colors ${
+                                    isDisabled ? 'bg-slate-50/70' : isChecked ? 'bg-red-50/30' : 'hover:bg-background/50'
+                                  }`}
+                                >
+                                  <td className="p-1.5 text-center align-middle">
+                                    <label
+                                      className={`inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-xl ${
+                                        isDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-background'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={isChecked}
+                                        disabled={isDisabled}
+                                        onChange={() => handleToggleCleanupRow(row.workerId, row.isApprovedTarget)}
+                                        className="w-4 h-4 accent-red-600 rounded cursor-pointer disabled:cursor-not-allowed"
+                                      />
+                                    </label>
+                                  </td>
+                                  <td className="p-3 align-middle">
+                                    <div className="font-black text-text-main text-xs sm:text-sm">{row.name}</div>
+                                    <div className="text-xs font-bold text-text-muted font-mono mt-0.5">
+                                      رقم {row.workerNumber || '—'}
+                                    </div>
+                                  </td>
+                                  <td className="p-3 align-middle">
+                                    <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-slate-100 border border-border text-xs font-mono font-black text-text-main">
+                                      {row.currentPreviousBuses}
+                                    </span>
+                                  </td>
+                                  <td className="p-3 align-middle">
+                                    <span
+                                      className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-black font-mono ${
+                                        isChecked
+                                          ? 'bg-red-50 text-red-700 border border-red-200 font-sans'
+                                          : 'bg-background text-text-main border border-border'
+                                      }`}
+                                    >
+                                      {afterValue}
+                                    </span>
+                                  </td>
+                                  <td className="p-3 align-middle">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-xs font-black shrink-0 ${badgeClass}`}>
+                                        {badgeText}
+                                      </span>
+                                      <span className="text-xs font-bold text-text-muted leading-relaxed">
+                                        {row.reason}
+                                      </span>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="px-5 py-4 sm:px-6 bg-surface border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-xs sm:text-sm font-black text-text-main">
+                    سيُمسح {selectedCount} من {countAll} · البقية ({unchangedCount}) دون تغيير
+                  </span>
+                  {!isLoadingCleanup && cleanupRows.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleCopyCleanupReport}
+                      className="min-h-[44px] px-3 py-1.5 rounded-xl border border-border bg-background hover:bg-surface text-xs font-bold text-text-main inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{cleanupCopiedReport ? 'تم نسخ التقرير ✓' : 'نسخ جدول التقرير'}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowCleanupModal(false)}
+                    disabled={isExecutingCleanup || isUndoingCleanup}
+                    className="min-h-[44px] px-5 py-2.5 bg-background text-text-main border border-border rounded-xl font-black text-xs sm:text-sm hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    إلغاء
+                  </button>
+                  {!isLoadingCleanup && cleanupRows.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={executeApprovedCleanup}
+                      disabled={!cleanupBackupDownloaded || selectedCount === 0 || isExecutingCleanup || isUndoingCleanup}
+                      title={
+                        !cleanupBackupDownloaded
+                          ? 'نزّل نسخة Excel الاحتياطية أولاً لتفعيل زر المسح'
+                          : selectedCount === 0
+                          ? 'لا توجد سجلات معتمدة محددة للمسح'
+                          : 'تنفيذ مسح المجموعة (أ) المعتمدة ونقل الرقم المتسلسل إلى fleetSerialNumber'
+                      }
+                      className={`min-h-[44px] px-5 py-2.5 bg-red-600 text-white rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all ${
+                        !cleanupBackupDownloaded || selectedCount === 0 || isExecutingCleanup || isUndoingCleanup
+                          ? 'opacity-50 cursor-not-allowed'
+                          : 'hover:bg-red-700 shadow-md cursor-pointer active:scale-98'
+                      }`}
+                    >
+                      {isExecutingCleanup ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <span>جارٍ المسح...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Trash2 className="w-4 h-4" />
+                          <span>تأكيد المسح ({selectedCount})</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        );
+      })()}
 
       {/* Result feedback Modal */}
       {showResultModal && (

@@ -25,7 +25,6 @@ import {
   MapPin,
   Activity,
   UserX,
-  Calendar,
   CheckCircle2,
   RefreshCw,
   Navigation,
@@ -46,7 +45,7 @@ import {
   Table2
 } from 'lucide-react';
 import type { CompanyDriver, DriverType, DriverStatus, DriverResponse, Worker } from '../types';
-import { resolveDriverType, getDriverClassification, isDriverActiveInMonitoring, isDriverEndedInMonitoring, getMatchingActiveMonitoringWorker, getMatchingWorkerByIqama } from '../lib/driverUtils';
+import { resolveDriverType, getDriverClassification, isDriverActiveInMonitoring, isDriverEndedInMonitoring, getMatchingActiveMonitoringWorker } from '../lib/driverUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { CompanyDriverDetailsModal } from './CompanyDriverDetailsModal';
 import { DriverResponseLinkModal } from './DriverResponseLinkModal';
@@ -111,7 +110,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
   const [isPrintCardModalOpen, setIsPrintCardModalOpen] = useState(false);
   const [cardModalInitialDriver, setCardModalInitialDriver] = useState<CompanyDriver | null>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'compact'>('compact');
-  const [sortBy, setSortBy] = useState<'default' | 'name_asc' | 'name_desc' | 'expiry_asc'>('default');
+  const [sortBy, setSortBy] = useState<'default' | 'name_asc' | 'name_desc'>('default');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
   const [openActionMenuId, setOpenActionMenuId] = useState<string | null>(null);
@@ -339,29 +338,6 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
     };
   }, [filteredDrivers, stats.total, workers, selectedStatus, selectedNationality, selectedType, selectedClassification, searchTerm]);
 
-  // Helper to get iqama/contract expiry date and urgency
-  const getDriverExpiryInfo = React.useCallback((driver: CompanyDriver) => {
-    const matchedWorker = getMatchingWorkerByIqama(driver, workers);
-    const rawDate = String((driver as any).iqamaExpiryDate || (driver as any).endDate || matchedWorker?.endDate || '').trim();
-    if (!rawDate) {
-      return { dateStr: '', daysRemaining: null as number | null, urgency: 'none' as const };
-    }
-    const parsed = new Date(rawDate);
-    if (isNaN(parsed.getTime())) {
-      return { dateStr: rawDate, daysRemaining: null as number | null, urgency: 'none' as const };
-    }
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const target = new Date(parsed);
-    target.setHours(0, 0, 0, 0);
-    const diffDays = Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-    let urgency: 'expired' | 'critical' | 'soon' | 'valid' = 'valid';
-    if (diffDays < 0) urgency = 'expired';
-    else if (diffDays <= 15) urgency = 'critical';
-    else if (diffDays <= 60) urgency = 'soon';
-    return { dateStr: rawDate, daysRemaining: diffDays, urgency };
-  }, [workers]);
-
   // Sorted drivers
   const sortedDrivers = useMemo(() => {
     if (sortBy === 'default') return filteredDrivers;
@@ -370,18 +346,9 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
       list.sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'ar'));
     } else if (sortBy === 'name_desc') {
       list.sort((a, b) => (b.fullName || '').localeCompare(a.fullName || '', 'ar'));
-    } else if (sortBy === 'expiry_asc') {
-      list.sort((a, b) => {
-        const expA = getDriverExpiryInfo(a);
-        const expB = getDriverExpiryInfo(b);
-        if (expA.daysRemaining === null && expB.daysRemaining === null) return 0;
-        if (expA.daysRemaining === null) return 1;
-        if (expB.daysRemaining === null) return -1;
-        return expA.daysRemaining - expB.daysRemaining;
-      });
     }
     return list;
-  }, [filteredDrivers, sortBy, getDriverExpiryInfo]);
+  }, [filteredDrivers, sortBy]);
 
   // Reset page when filtering or sorting
   React.useEffect(() => {
@@ -853,7 +820,6 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                 <option value="default">فرز: الافتراضي</option>
                 <option value="name_asc">الاسم (أ - ي)</option>
                 <option value="name_desc">الاسم (ي - أ)</option>
-                <option value="expiry_asc">أقرب انتهاء إقامة</option>
               </select>
             </div>
 
@@ -1171,7 +1137,6 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                     <th className="py-3 px-3 whitespace-nowrap">الجنسية</th>
                     <th className="py-3 px-3 whitespace-nowrap">الجوال</th>
                     <th className="py-3 px-3 whitespace-nowrap">رقم الإقامة</th>
-                    <th className="py-3 px-3 whitespace-nowrap">تاريخ انتهاء الإقامة</th>
                     <th className="py-3 px-3 whitespace-nowrap">الحافلة</th>
                     <th className="py-3 px-3 whitespace-nowrap">الحالة</th>
                     <th className="py-3 px-3 whitespace-nowrap text-center">إجراءات</th>
@@ -1184,7 +1149,6 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                     const classification = getDriverClassification(driver, workers);
                     const isFinalExit = classification === 'خروج نهائي' || driver.status === 'خروج نهائي' || driver.status === 'مستبعد';
                     const cleanPhone = cleanSaudiPhone(driver.mobileNumber);
-                    const expiryInfo = getDriverExpiryInfo(driver);
                     const driverRespList = driverResponses.filter(
                       r => r.driverId === driver.id || (driver.serialNumber && r.driverSerialNumber === driver.serialNumber)
                     );
@@ -1345,39 +1309,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                           )}
                         </td>
 
-                        {/* 7. تاريخ انتهاء الإقامة (برتقالي/أحمر عند القرب) */}
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          {expiryInfo.dateStr ? (
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono text-[11px] font-bold border ${
-                                expiryInfo.urgency === 'expired' || expiryInfo.urgency === 'critical'
-                                  ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                                  : expiryInfo.urgency === 'soon'
-                                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                                  : 'bg-slate-50 dark:bg-slate-800/50 text-slate-700 dark:text-slate-300 border-border'
-                              }`}
-                              title={
-                                expiryInfo.daysRemaining !== null
-                                  ? expiryInfo.daysRemaining < 0
-                                    ? `منتهي منذ ${Math.abs(expiryInfo.daysRemaining)} يوم`
-                                    : `متبقي ${expiryInfo.daysRemaining} يوم`
-                                  : undefined
-                              }
-                            >
-                              <span>{expiryInfo.dateStr}</span>
-                              {expiryInfo.daysRemaining !== null && expiryInfo.daysRemaining < 0 && (
-                                <span className="text-[9px] font-sans">(منتهي)</span>
-                              )}
-                              {expiryInfo.daysRemaining !== null && expiryInfo.daysRemaining >= 0 && expiryInfo.daysRemaining <= 60 && (
-                                <span className="text-[9px] font-sans">({expiryInfo.daysRemaining}ي)</span>
-                              )}
-                            </span>
-                          ) : (
-                            <span className="text-text-muted">—</span>
-                          )}
-                        </td>
-
-                        {/* 8. الحافلة */}
+                        {/* 7. الحافلة */}
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           {driver.busNumber ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-border font-mono font-bold text-[11px]">
@@ -1527,7 +1459,6 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                 const classification = getDriverClassification(driver, workers);
                 const isFinalExit = classification === 'خروج نهائي' || driver.status === 'خروج نهائي' || driver.status === 'مستبعد';
                 const cleanPhone = cleanSaudiPhone(driver.mobileNumber);
-                const expiryInfo = getDriverExpiryInfo(driver);
                 const driverRespList = driverResponses.filter(
                   r => r.driverId === driver.id || (driver.serialNumber && r.driverSerialNumber === driver.serialNumber)
                 );
@@ -1595,7 +1526,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                         {driver.fullName}
                       </h3>
 
-                      {/* Operational Tags (Classification, Monitoring, Bus, Nationality, Expiry) */}
+                      {/* Operational Tags (Classification, Monitoring, Bus, Nationality) */}
                       <div className="flex flex-wrap items-center gap-1 mt-1.5 text-[10px]">
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-bold ${
                           classification === 'خروج نهائي'
@@ -1651,19 +1582,6 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-medium">
                             <Globe className="w-2.5 h-2.5" />
                             <span>{driver.nationality}</span>
-                          </span>
-                        )}
-
-                        {expiryInfo.dateStr && (
-                          <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border font-mono font-bold ${
-                            expiryInfo.urgency === 'expired' || expiryInfo.urgency === 'critical'
-                              ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                              : expiryInfo.urgency === 'soon'
-                              ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-border'
-                          }`}>
-                            <Calendar className="w-2.5 h-2.5" />
-                            <span>{expiryInfo.dateStr}</span>
                           </span>
                         )}
                       </div>

@@ -36,15 +36,13 @@ import {
   Lock,
   ChevronDown,
   MoreHorizontal,
-  AlertTriangle,
-  History,
-  Save
+  History
 } from 'lucide-react';
 import { doc, updateDoc, arrayUnion } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import type { CompanyDriver, DriverType, DriverStatus, DriverResponse, DriverResponseType, Worker } from '../types';
 import { copyDriverResponsesToGoogleSheetsClipboard, exportDriverResponsesToExcel } from '../lib/excelService';
-import { resolveDriverType, getDriverClassification, isDriverActiveInMonitoring, getMatchingActiveMonitoringWorker, getMatchingWorkerByIqama } from '../lib/driverUtils';
+import { resolveDriverType, getDriverClassification, isDriverActiveInMonitoring, getMatchingActiveMonitoringWorker } from '../lib/driverUtils';
 import { DriverDetailsSkeleton, useDelayedLoading } from './Skeleton';
 import { EmptyState } from './EmptyState';
 import { useToast } from './ToastContext';
@@ -93,10 +91,6 @@ export const CompanyDriverDetailsModal: React.FC<CompanyDriverDetailsModalProps>
   const [pendingStatus, setPendingStatus] = useState<DriverStatus | null>(null);
   const [deletingResponseId, setDeletingResponseId] = useState<string | null>(null);
   const [responseToDelete, setResponseToDelete] = useState<DriverResponse | null>(null);
-  const [isEditingExpiry, setIsEditingExpiry] = useState(false);
-  const [expiryInput, setExpiryInput] = useState('');
-  const [isSavingExpiry, setIsSavingExpiry] = useState(false);
-  const [localIqamaExpiry, setLocalIqamaExpiry] = useState<string | null>(null);
   const [localStatusHistory, setLocalStatusHistory] = useState<any[]>([]);
 
   // Sync state with current driver data when opened
@@ -110,8 +104,6 @@ export const CompanyDriverDetailsModal: React.FC<CompanyDriverDetailsModalProps>
       setPendingStatus(null);
       setResponseToDelete(null);
       setActiveTab('info');
-      setIsEditingExpiry(false);
-      setLocalIqamaExpiry(null);
       setLocalStatusHistory(Array.isArray((driver as any).statusHistory) ? (driver as any).statusHistory : []);
     }
   }, [driver]);
@@ -232,41 +224,6 @@ export const CompanyDriverDetailsModal: React.FC<CompanyDriverDetailsModalProps>
     }
   };
 
-  const handleSaveIqamaExpiry = async () => {
-    if (!isAdmin) return;
-    const trimmed = expiryInput.trim();
-    const prevExpiry = localIqamaExpiry !== null
-      ? localIqamaExpiry
-      : String((driver as any).iqamaExpiryDate || '');
-    const driverId = driver.id;
-    try {
-      setIsSavingExpiry(true);
-      await updateDoc(doc(db, 'company_drivers', driverId), {
-        iqamaExpiryDate: trimmed
-      });
-      setLocalIqamaExpiry(trimmed);
-      setIsEditingExpiry(false);
-      showToast({
-        message: 'تم تحديث بيانات السائق',
-        onUndo: async () => {
-          await updateDoc(doc(db, 'company_drivers', driverId), {
-            iqamaExpiryDate: prevExpiry
-          });
-          setLocalIqamaExpiry(prevExpiry);
-        }
-      });
-    } catch (err) {
-      console.error('Failed to save iqama expiry date:', err);
-      showToast({
-        message: 'تعذّر الحفظ، حاول مرة أخرى',
-        variant: 'error',
-        onRetry: handleSaveIqamaExpiry
-      });
-    } finally {
-      setIsSavingExpiry(false);
-    }
-  };
-
   const handleRequestDeleteResponse = (response: DriverResponse) => {
     if (!onDeleteResponse || !response?.id) return;
     setResponseToDelete(response);
@@ -335,44 +292,8 @@ export const CompanyDriverDetailsModal: React.FC<CompanyDriverDetailsModalProps>
   const effectiveType = resolveDriverType(driver);
   const typeBadge = getTypeBadge(effectiveType);
   const inMonitoringWorker = getMatchingActiveMonitoringWorker(driver, workers);
-  const matchedWorkerAny = getMatchingWorkerByIqama(driver, workers);
   const inMonitoring = Boolean(inMonitoringWorker);
   const classification = getDriverClassification(driver, workers);
-
-  const computeExpiryStatus = (rawDate: string) => {
-    if (!rawDate) return { dateStr: '', daysRemaining: null as number | null, urgency: 'none' as const };
-    const parsed = new Date(rawDate);
-    if (isNaN(parsed.getTime())) return { dateStr: rawDate, daysRemaining: null as number | null, urgency: 'none' as const };
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const target = new Date(parsed);
-    target.setHours(0, 0, 0, 0);
-    const diffDays = Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-    let urgency: 'expired' | 'critical' | 'soon' | 'valid' = 'valid';
-    if (diffDays < 0) urgency = 'expired';
-    else if (diffDays <= 15) urgency = 'critical';
-    else if (diffDays <= 60) urgency = 'soon';
-    return { dateStr: rawDate, daysRemaining: diffDays, urgency };
-  };
-
-  const iqamaExpiryRaw = localIqamaExpiry !== null
-    ? localIqamaExpiry
-    : String((driver as any).iqamaExpiryDate || (driver as any).endDate || matchedWorkerAny?.endDate || '').trim();
-  const licenseExpiryRaw = String((driver as any).licenseExpiryDate || '').trim();
-  const iqamaExpiryInfo = computeExpiryStatus(iqamaExpiryRaw);
-  const licenseExpiryInfo = computeExpiryStatus(licenseExpiryRaw);
-  const hasExpiryAlert =
-    iqamaExpiryInfo.urgency === 'expired' ||
-    iqamaExpiryInfo.urgency === 'critical' ||
-    iqamaExpiryInfo.urgency === 'soon' ||
-    licenseExpiryInfo.urgency === 'expired' ||
-    licenseExpiryInfo.urgency === 'critical' ||
-    licenseExpiryInfo.urgency === 'soon';
-  const isCriticalExpiryAlert =
-    iqamaExpiryInfo.urgency === 'expired' ||
-    iqamaExpiryInfo.urgency === 'critical' ||
-    licenseExpiryInfo.urgency === 'expired' ||
-    licenseExpiryInfo.urgency === 'critical';
   const cleanPhone = (driver.mobileNumber || '').replace(/[^0-9]/g, '');
 
   const getResponseBadge = (type: DriverResponseType | string) => {
@@ -662,40 +583,6 @@ export const CompanyDriverDetailsModal: React.FC<CompanyDriverDetailsModalProps>
             {/* ========================================================= */}
             {activeTab === 'info' && (
               <div className="space-y-4">
-                {/* Expiry Alert Banner at Top of Card */}
-                {hasExpiryAlert && (
-                  <div className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 shadow-xs ${
-                    isCriticalExpiryAlert
-                      ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200'
-                      : 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                  }`}>
-                    <AlertTriangle className={`w-5 h-5 shrink-0 mt-0.5 ${isCriticalExpiryAlert ? 'text-rose-600' : 'text-amber-600'}`} />
-                    <div className="space-y-1 text-xs">
-                      <h4 className="font-black">تنبيه اقتراب / انتهاء صلاحية الوثائق</h4>
-                      {(iqamaExpiryInfo.urgency === 'expired' || iqamaExpiryInfo.urgency === 'critical' || iqamaExpiryInfo.urgency === 'soon') && (
-                        <p className="font-bold">
-                          • الإقامة: {iqamaExpiryInfo.dateStr}{' '}
-                          {iqamaExpiryInfo.daysRemaining !== null && (
-                            iqamaExpiryInfo.daysRemaining < 0
-                              ? `(منتهية منذ ${Math.abs(iqamaExpiryInfo.daysRemaining)} يوم)`
-                              : `(متبقي ${iqamaExpiryInfo.daysRemaining} يوم)`
-                          )}
-                        </p>
-                      )}
-                      {(licenseExpiryInfo.urgency === 'expired' || licenseExpiryInfo.urgency === 'critical' || licenseExpiryInfo.urgency === 'soon') && (
-                        <p className="font-bold">
-                          • الرخصة: {licenseExpiryInfo.dateStr}{' '}
-                          {licenseExpiryInfo.daysRemaining !== null && (
-                            licenseExpiryInfo.daysRemaining < 0
-                              ? `(منتهية منذ ${Math.abs(licenseExpiryInfo.daysRemaining)} يوم)`
-                              : `(متبقي ${licenseExpiryInfo.daysRemaining} يوم)`
-                          )}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                )}
-
                 {/* FINAL EXIT NOTICE BANNER */}
                 {classification === 'خروج نهائي' && (
                   <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border-2 border-rose-300 dark:border-rose-800 flex items-start gap-3 shadow-xs">
@@ -910,87 +797,8 @@ export const CompanyDriverDetailsModal: React.FC<CompanyDriverDetailsModalProps>
                       )}
                     </div>
 
-                    {/* Iqama Expiry Date (beside Iqama Number) */}
-                    <div className="p-3 bg-slate-50/80 dark:bg-slate-800/50 border border-border rounded-xl space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-text-muted flex items-center gap-1">
-                          <Calendar className="w-3.5 h-3.5 text-primary" />
-                          <span>تاريخ انتهاء الإقامة</span>
-                        </span>
-                        {isAdmin && !isDriverFinal && !isEditingExpiry && iqamaExpiryInfo.dateStr && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setExpiryInput(iqamaExpiryInfo.dateStr);
-                              setIsEditingExpiry(true);
-                            }}
-                            className="text-[10px] font-bold text-primary hover:underline cursor-pointer"
-                          >
-                            تعديل
-                          </button>
-                        )}
-                      </div>
-                      {isEditingExpiry ? (
-                        <div className="flex items-center gap-1.5 pt-0.5">
-                          <input
-                            type="date"
-                            value={expiryInput}
-                            onChange={(e) => setExpiryInput(e.target.value)}
-                            className="flex-1 px-2 py-1 bg-white dark:bg-slate-800 border border-border focus:border-primary rounded-lg text-xs font-mono outline-none"
-                          />
-                          <button
-                            type="button"
-                            disabled={isSavingExpiry}
-                            onClick={handleSaveIqamaExpiry}
-                            className="px-2 py-1 bg-primary text-white rounded-lg text-[10px] font-black flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                          >
-                            <Save className="w-3 h-3" />
-                            <span>حفظ</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setIsEditingExpiry(false)}
-                            className="p-1 text-text-muted hover:text-slate-900 cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : iqamaExpiryInfo.dateStr ? (
-                        <div className={`text-sm font-mono font-bold flex items-center gap-1.5 ${
-                          iqamaExpiryInfo.urgency === 'expired' || iqamaExpiryInfo.urgency === 'critical'
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : iqamaExpiryInfo.urgency === 'soon'
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-slate-900 dark:text-white'
-                        }`}>
-                          <span>{iqamaExpiryInfo.dateStr}</span>
-                          {iqamaExpiryInfo.daysRemaining !== null && iqamaExpiryInfo.daysRemaining <= 60 && (
-                            <span className="text-[10px] font-sans font-bold">
-                              ({iqamaExpiryInfo.daysRemaining < 0 ? `منتهي منذ ${Math.abs(iqamaExpiryInfo.daysRemaining)} يوم` : `باقي ${iqamaExpiryInfo.daysRemaining} يوم`})
-                            </span>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="text-xs font-black text-amber-600 dark:text-amber-400">غير مسجل</span>
-                          {isAdmin && !isDriverFinal && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setExpiryInput('');
-                                setIsEditingExpiry(true);
-                              }}
-                              className="px-2 py-0.5 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-700 rounded-md text-[10px] font-black cursor-pointer shrink-0"
-                            >
-                              إضافة
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
                     {/* Border Number */}
-                    <div className="p-3 bg-slate-50/80 dark:bg-slate-800/50 border border-border rounded-xl space-y-1 sm:col-span-2">
+                    <div className="p-3 bg-slate-50/80 dark:bg-slate-800/50 border border-border rounded-xl space-y-1">
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-bold text-text-muted flex items-center gap-1">
                           <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />

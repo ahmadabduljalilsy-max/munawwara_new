@@ -997,9 +997,6 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
           statusUpdatedAt: editingCompanyDriver.statusUpdatedAt || finalStatusDate,
           notes: editingCompanyDriver.notes || ''
         };
-        if ((editingCompanyDriver as any).iqamaExpiryDate !== undefined) {
-          previousSnapshot.iqamaExpiryDate = (editingCompanyDriver as any).iqamaExpiryDate;
-        }
 
         await updateDoc(doc(db, 'company_drivers', targetId), {
           ...cleaned,

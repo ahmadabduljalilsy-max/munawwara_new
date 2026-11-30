@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, 
@@ -18,7 +18,7 @@ import {
   Lock
 } from 'lucide-react';
 import type { CompanyDriver, DriverType, DriverStatus, DriverClassification, Bus as BusType, Worker } from '../types';
-import { resolveDriverType, getDriverClassification, isDriverActiveInMonitoring, getMatchingActiveMonitoringWorker, isSchoolTransportLocation } from '../lib/driverUtils';
+import { resolveDriverType, getDriverClassification, isDriverActiveInMonitoring, getMatchingActiveMonitoringWorker, isSchoolTransportLocation, getRiyadhTodayDateString } from '../lib/driverUtils';
 import { normalizeBusLocation } from '../lib/locationUtils';
 import { Activity, UserX, Clock, Calendar, AlertTriangle } from 'lucide-react';
 
@@ -30,6 +30,7 @@ interface CompanyDriverFormModalProps {
   existingDrivers?: CompanyDriver[];
   buses?: BusType[];
   workers?: Worker[];
+  focusVisaField?: boolean;
 }
 
 const COMMON_NATIONALITIES = [
@@ -71,7 +72,8 @@ export const CompanyDriverFormModal: React.FC<CompanyDriverFormModalProps> = ({
   driver,
   existingDrivers = [],
   buses = [],
-  workers = []
+  workers = [],
+  focusVisaField = false
 }) => {
   const [formData, setFormData] = useState<{
     fullName: string;
@@ -87,6 +89,9 @@ export const CompanyDriverFormModal: React.FC<CompanyDriverFormModalProps> = ({
     workplace: string;
     busNumber: string;
     notes: string;
+    exitReentryVisa: boolean;
+    exitReentryVisaExpiry: string;
+    exitReentryVisaNotes: string;
   }>({
     fullName: '',
     driverType: 'مقيم',
@@ -100,16 +105,23 @@ export const CompanyDriverFormModal: React.FC<CompanyDriverFormModalProps> = ({
     mobileNumber: '',
     workplace: 'نقل عمال',
     busNumber: '',
-    notes: ''
+    notes: '',
+    exitReentryVisa: false,
+    exitReentryVisaExpiry: '',
+    exitReentryVisaNotes: ''
   });
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showDisableVisaConfirm, setShowDisableVisaConfirm] = useState(false);
   const [showBusConfirmModal, setShowBusConfirmModal] = useState(false);
   const [pendingDriverSavePayload, setPendingDriverSavePayload] = useState<Partial<CompanyDriver> | null>(null);
   const [replacedBusLocationChoice, setReplacedBusLocationChoice] = useState('');
   const [customReplacedBusLocation, setCustomReplacedBusLocation] = useState('');
   const [busLocationError, setBusLocationError] = useState<string | null>(null);
+  const visaSectionRef = useRef<HTMLDivElement>(null);
+  const visaExpiryInputRef = useRef<HTMLInputElement>(null);
+  const riyadhToday = getRiyadhTodayDateString();
 
   const availableLocations = React.useMemo(() => {
     const locs = new Set<string>(['في الشركة', 'تحت الصيانة / الورشة']);
@@ -147,7 +159,10 @@ export const CompanyDriverFormModal: React.FC<CompanyDriverFormModalProps> = ({
         mobileNumber: driver.mobileNumber || '',
         workplace: computedClass,
         busNumber: driver.busNumber || '',
-        notes: driver.notes || ''
+        notes: driver.notes || '',
+        exitReentryVisa: Boolean(driver.exitReentryVisa),
+        exitReentryVisaExpiry: driver.exitReentryVisaExpiry || '',
+        exitReentryVisaNotes: driver.exitReentryVisaNotes || ''
       });
     } else {
       setFormData({
@@ -163,16 +178,32 @@ export const CompanyDriverFormModal: React.FC<CompanyDriverFormModalProps> = ({
         mobileNumber: '',
         workplace: 'نقل عمال',
         busNumber: '',
-        notes: ''
+        notes: '',
+        exitReentryVisa: false,
+        exitReentryVisaExpiry: '',
+        exitReentryVisaNotes: ''
       });
     }
     setError(null);
+    setShowDisableVisaConfirm(false);
     setShowBusConfirmModal(false);
     setPendingDriverSavePayload(null);
     setReplacedBusLocationChoice('');
     setCustomReplacedBusLocation('');
     setBusLocationError(null);
   }, [driver, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !focusVisaField) return;
+    if (!formData.exitReentryVisa) {
+      setFormData(prev => ({ ...prev, exitReentryVisa: true }));
+    }
+    const timer = window.setTimeout(() => {
+      visaSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      visaExpiryInputRef.current?.focus();
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, focusVisaField]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -235,6 +266,22 @@ export const CompanyDriverFormModal: React.FC<CompanyDriverFormModalProps> = ({
         return;
       }
 
+      if (formData.exitReentryVisa) {
+        const cleanExpiry = formData.exitReentryVisaExpiry.trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanExpiry)) {
+          setError('يرجى تحديد تاريخ انتهاء تأشيرة الخروج والعودة');
+          visaSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          visaExpiryInputRef.current?.focus();
+          return;
+        }
+        if (!driver && cleanExpiry < riyadhToday) {
+          setError('لا يمكن إدخال تاريخ انتهاء تأشيرة في الماضي عند إضافة سائق جديد');
+          visaSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          visaExpiryInputRef.current?.focus();
+          return;
+        }
+      }
+
       setLoading(true);
       setError(null);
       try {
@@ -277,7 +324,10 @@ export const CompanyDriverFormModal: React.FC<CompanyDriverFormModalProps> = ({
           mobileNumber: formData.mobileNumber.trim(),
           workplace: isFinalExit ? 'خروج نهائي' : finalClassification,
           busNumber: isFinalExit ? '' : formData.busNumber.trim(),
-          notes: formData.notes.trim()
+          notes: formData.notes.trim(),
+          exitReentryVisa: Boolean(formData.exitReentryVisa),
+          exitReentryVisaExpiry: formData.exitReentryVisa ? formData.exitReentryVisaExpiry.trim() : '',
+          exitReentryVisaNotes: formData.exitReentryVisa ? formData.exitReentryVisaNotes.trim() : ''
         };
 
         const nextBusNumber = (payload.busNumber || '').trim();
@@ -875,6 +925,145 @@ export const CompanyDriverFormModal: React.FC<CompanyDriverFormModalProps> = ({
                 </div>
               </div>
 
+              {/* Exit & Re-entry Visa Section */}
+              <div
+                ref={visaSectionRef}
+                className={`p-4 rounded-2xl border transition-all space-y-3 ${
+                  formData.exitReentryVisa
+                    ? 'bg-amber-50/60 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800'
+                    : 'bg-slate-50/70 dark:bg-slate-800/40 border-border/80'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      formData.exitReentryVisa
+                        ? 'bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300'
+                        : 'bg-slate-200/70 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300'
+                    }`}>
+                      <Calendar className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span className="text-sm font-black text-text-main block">
+                        تأشيرة خروج وعودة
+                      </span>
+                      <span className="text-xs font-medium text-text-muted block">
+                        فعّل هذا الخيار فقط عند صدور تأشيرة خروج وعودة للسائق
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={formData.exitReentryVisa}
+                    aria-label="تأشيرة خروج وعودة"
+                    onClick={() => {
+                      if (formData.exitReentryVisa) {
+                        const hasData = Boolean(
+                          formData.exitReentryVisaExpiry.trim() ||
+                          formData.exitReentryVisaNotes.trim() ||
+                          driver?.exitReentryVisa
+                        );
+                        if (hasData) {
+                          setShowDisableVisaConfirm(true);
+                        } else {
+                          setFormData(prev => ({
+                            ...prev,
+                            exitReentryVisa: false,
+                            exitReentryVisaExpiry: '',
+                            exitReentryVisaNotes: ''
+                          }));
+                        }
+                      } else {
+                        setShowDisableVisaConfirm(false);
+                        setFormData(prev => ({ ...prev, exitReentryVisa: true }));
+                      }
+                    }}
+                    className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                      formData.exitReentryVisa ? 'bg-amber-600' : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition duration-200 ${
+                        formData.exitReentryVisa ? '-translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {showDisableVisaConfirm && (
+                  <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <span className="text-xs font-black text-rose-900 dark:text-rose-200">
+                      حذف بيانات التأشيرة؟ سيتم مسح تاريخ الانتهاء والملاحظات.
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDisableVisaConfirm(false);
+                          setFormData(prev => ({
+                            ...prev,
+                            exitReentryVisa: false,
+                            exitReentryVisaExpiry: '',
+                            exitReentryVisaNotes: ''
+                          }));
+                        }}
+                        className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-black cursor-pointer"
+                      >
+                        تأكيد الحذف
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowDisableVisaConfirm(false)}
+                        className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-border text-text-main rounded-lg text-xs font-bold cursor-pointer"
+                      >
+                        إبقاء
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {formData.exitReentryVisa && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-2 border-t border-amber-200/70 dark:border-amber-800/60">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-black text-text-main flex items-center gap-1.5">
+                        <Calendar className="w-4 h-4 text-amber-600" />
+                        <span>تاريخ انتهاء التأشيرة</span>
+                        <span className="text-red-500 font-bold">*</span>
+                      </label>
+                      <input
+                        ref={visaExpiryInputRef}
+                        type="date"
+                        dir="ltr"
+                        required
+                        min={!driver ? riyadhToday : undefined}
+                        value={formData.exitReentryVisaExpiry}
+                        onChange={(e) => setFormData(prev => ({ ...prev, exitReentryVisaExpiry: e.target.value }))}
+                        className="w-full px-4 py-2.5 bg-background border border-border focus:border-primary rounded-2xl outline-none text-sm font-mono font-bold text-text-main shadow-2xs transition-all text-right"
+                      />
+                      <span className="text-xs text-text-muted font-medium block">
+                        صيغة التاريخ المعتمدة: YYYY-MM-DD (بتوقيت الرياض)
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-black text-text-main flex items-center gap-1.5">
+                        <FileText className="w-4 h-4 text-amber-600" />
+                        <span>ملاحظات التأشيرة (اختياري)</span>
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="رقم التأشيرة أو ملاحظة إضافية..."
+                        value={formData.exitReentryVisaNotes}
+                        onChange={(e) => setFormData(prev => ({ ...prev, exitReentryVisaNotes: e.target.value }))}
+                        className="w-full px-4 py-2.5 bg-background border border-border focus:border-primary rounded-2xl outline-none text-sm font-bold text-text-main shadow-2xs transition-all"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Notes */}
               <div className="space-y-1.5">
                 <label className="text-xs font-black text-text-main flex items-center gap-1.5">
@@ -883,7 +1072,7 @@ export const CompanyDriverFormModal: React.FC<CompanyDriverFormModalProps> = ({
                 </label>
                 <textarea
                   rows={2}
-                  placeholder="أي ملاحظات حول السائق أو رخصة القيادة أو الخبرة..."
+                  placeholder="أي ملاحظات حول السائق أو الخبرة..."
                   value={formData.notes}
                   onChange={(e) => setFormData(prev => ({ ...prev, notes: e.target.value }))}
                   className="w-full p-3 bg-background border border-border focus:border-primary rounded-2xl outline-none text-sm font-medium text-text-main shadow-2xs transition-all resize-none"

@@ -38,7 +38,8 @@ export const Layout: React.FC<{
   activeTab: string;
   setActiveTab: (tab: string) => void;
   alerts?: LayoutAlertItem[];
-}> = ({ children, activeTab, setActiveTab, alerts = [] }) => {
+  driversVisaAlertCount?: number;
+}> = ({ children, activeTab, setActiveTab, alerts = [], driversVisaAlertCount = 0 }) => {
   const { profile } = useAuth();
   const [isSidebarExpanded, setIsSidebarExpanded] = useState<boolean>(() => {
     try {
@@ -193,6 +194,7 @@ export const Layout: React.FC<{
           )}
           {menuItems.map((item) => {
             const isActive = activeTab === item.id;
+            const visaBadgeCount = item.id === 'drivers' && driversVisaAlertCount > 0 ? driversVisaAlertCount : 0;
             return (
               <button
                 key={item.id}
@@ -206,7 +208,7 @@ export const Layout: React.FC<{
                   if (!isSidebarExpanded) {
                     const rect = e.currentTarget.getBoundingClientRect();
                     setHoveredItem({
-                      label: item.label,
+                      label: visaBadgeCount > 0 ? `${item.label} (${visaBadgeCount})` : item.label,
                       top: rect.top + rect.height / 2,
                       left: rect.left - 8
                     });
@@ -250,12 +252,33 @@ export const Layout: React.FC<{
                         </span>
                       </div>
                     </div>
-                    {isActive && (
-                      <ChevronLeft className="w-4 h-4 text-primary shrink-0" />
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {visaBadgeCount > 0 && (
+                        <span
+                          dir="ltr"
+                          className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-xs font-mono font-black leading-none"
+                          title="تأشيرات خروج وعودة تنتهي قريباً أو منتهية"
+                        >
+                          {visaBadgeCount}
+                        </span>
+                      )}
+                      {isActive && (
+                        <ChevronLeft className="w-4 h-4 text-primary shrink-0" />
+                      )}
+                    </div>
                   </>
                 ) : (
-                  <item.icon className={`w-5 h-5 transition-transform group-hover:scale-105 ${isActive ? 'text-primary' : ''}`} />
+                  <>
+                    <item.icon className={`w-5 h-5 transition-transform group-hover:scale-105 ${isActive ? 'text-primary' : ''}`} />
+                    {visaBadgeCount > 0 && (
+                      <span
+                        dir="ltr"
+                        className="absolute -top-1 -start-1 min-w-[20px] h-5 px-1 rounded-full bg-amber-500 text-white text-xs font-mono font-black flex items-center justify-center ring-2 ring-surface"
+                      >
+                        {visaBadgeCount}
+                      </span>
+                    )}
+                  </>
                 )}
               </button>
             );
@@ -484,6 +507,7 @@ export const Layout: React.FC<{
         <div className="flex items-center gap-1">
           {mobilePrimaryDefs.map((item) => {
             const isActive = activeTab === item.id;
+            const visaBadgeCount = item.id === 'drivers' && driversVisaAlertCount > 0 ? driversVisaAlertCount : 0;
             return (
               <button
                 key={item.id}
@@ -494,13 +518,23 @@ export const Layout: React.FC<{
                 }}
                 onMouseEnter={() => prefetchTab(item.id)}
                 onTouchStart={() => prefetchTab(item.id)}
-                className={`flex-1 flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-2xl transition-all cursor-pointer outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                className={`relative flex-1 flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-2xl transition-all cursor-pointer outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                   isActive
                     ? 'bg-blue-50 dark:bg-blue-950/60 text-primary font-black'
                     : 'text-text-muted hover:text-text-main font-bold'
                 }`}
               >
-                <item.icon className={`w-5 h-5 ${isActive ? 'text-primary' : ''}`} />
+                <div className="relative">
+                  <item.icon className={`w-5 h-5 ${isActive ? 'text-primary' : ''}`} />
+                  {visaBadgeCount > 0 && (
+                    <span
+                      dir="ltr"
+                      className="absolute -top-1.5 -start-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-xs font-mono font-black flex items-center justify-center"
+                    >
+                      {visaBadgeCount}
+                    </span>
+                  )}
+                </div>
                 <span className="text-[10px] leading-none truncate max-w-full">{item.label}</span>
               </button>
             );

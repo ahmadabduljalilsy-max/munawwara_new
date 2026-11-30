@@ -36,13 +36,14 @@ import {
   Lock,
   ChevronDown,
   MoreHorizontal,
-  History
+  History,
+  AlertTriangle
 } from 'lucide-react';
 import { doc, updateDoc, arrayUnion } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import type { CompanyDriver, DriverType, DriverStatus, DriverResponse, DriverResponseType, Worker } from '../types';
 import { copyDriverResponsesToGoogleSheetsClipboard, exportDriverResponsesToExcel } from '../lib/excelService';
-import { resolveDriverType, getDriverClassification, isDriverActiveInMonitoring, getMatchingActiveMonitoringWorker } from '../lib/driverUtils';
+import { resolveDriverType, getDriverClassification, isDriverActiveInMonitoring, getMatchingActiveMonitoringWorker, getExitReentryVisaInfo, DEFAULT_EXIT_REENTRY_REMINDER_DAYS } from '../lib/driverUtils';
 import { DriverDetailsSkeleton, useDelayedLoading } from './Skeleton';
 import { EmptyState } from './EmptyState';
 import { useToast } from './ToastContext';
@@ -53,8 +54,10 @@ interface CompanyDriverDetailsModalProps {
   isOpen: boolean;
   isLoading?: boolean;
   isAdmin: boolean;
+  reminderDays?: number;
   onClose: () => void;
   onEdit?: (driver: CompanyDriver) => void;
+  onEditVisa?: (driver: CompanyDriver) => void;
   onDelete?: (driver: CompanyDriver) => void;
   onStatusChange?: (driverId: string, newStatus: DriverStatus, reason?: string) => Promise<void>;
   driverResponses?: DriverResponse[];
@@ -69,8 +72,10 @@ export const CompanyDriverDetailsModal: React.FC<CompanyDriverDetailsModalProps>
   isOpen,
   isLoading = false,
   isAdmin,
+  reminderDays = DEFAULT_EXIT_REENTRY_REMINDER_DAYS,
   onClose,
   onEdit,
+  onEditVisa,
   onDelete,
   onStatusChange,
   driverResponses = [],
@@ -295,6 +300,7 @@ export const CompanyDriverDetailsModal: React.FC<CompanyDriverDetailsModalProps>
   const inMonitoring = Boolean(inMonitoringWorker);
   const classification = getDriverClassification(driver, workers);
   const cleanPhone = (driver.mobileNumber || '').replace(/[^0-9]/g, '');
+  const visaInfo = getExitReentryVisaInfo(driver, reminderDays);
 
   const getResponseBadge = (type: DriverResponseType | string) => {
     switch (type) {
@@ -583,6 +589,39 @@ export const CompanyDriverDetailsModal: React.FC<CompanyDriverDetailsModalProps>
             {/* ========================================================= */}
             {activeTab === 'info' && (
               <div className="space-y-4">
+                {/* EXIT & RE-ENTRY VISA ALERT BANNER */}
+                {!isDriverFinal && visaInfo.hasVisa && visaInfo.needsAttention && (
+                  <div
+                    className={`p-3.5 sm:p-4 rounded-2xl border-2 flex items-start justify-between gap-3 shadow-xs ${
+                      visaInfo.status === 'expired'
+                        ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                        : 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                          visaInfo.status === 'expired'
+                            ? 'bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300'
+                            : 'bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        <AlertTriangle className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-xs sm:text-sm font-black leading-relaxed">
+                          {visaInfo.alertMessage}
+                        </p>
+                        {visaInfo.expiryDate && (
+                          <p className="text-xs font-bold opacity-90">
+                            تاريخ الانتهاء: <span className="font-mono" dir="ltr">{visaInfo.expiryDate}</span>
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* FINAL EXIT NOTICE BANNER */}
                 {classification === 'خروج نهائي' && (
                   <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border-2 border-rose-300 dark:border-rose-800 flex items-start gap-3 shadow-xs">
@@ -843,6 +882,87 @@ export const CompanyDriverDetailsModal: React.FC<CompanyDriverDetailsModalProps>
                     </div>
                   </div>
                 </div>
+
+                {/* Exit & Re-entry Visa Section (Visible ONLY for drivers with visa enabled) */}
+                {visaInfo.hasVisa && (
+                  <div
+                    className={`p-4 sm:p-5 rounded-2xl border shadow-xs space-y-3 ${
+                      visaInfo.status === 'expired'
+                        ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800'
+                        : visaInfo.status === 'expiring'
+                        ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800'
+                        : 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-border/60">
+                      <div className="flex items-center gap-2">
+                        <Calendar
+                          className={`w-4 h-4 ${
+                            visaInfo.status === 'expired'
+                              ? 'text-rose-600'
+                              : visaInfo.status === 'expiring'
+                              ? 'text-amber-600'
+                              : 'text-emerald-600'
+                          }`}
+                        />
+                        <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                          تأشيرة خروج وعودة
+                        </h3>
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-black border ${
+                            visaInfo.status === 'expired'
+                              ? 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800'
+                              : visaInfo.status === 'expiring'
+                              ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800'
+                              : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-800'
+                          }`}
+                        >
+                          {visaInfo.badgeLabel}
+                        </span>
+                      </div>
+
+                      {isAdmin && !isDriverFinal && (onEditVisa || onEdit) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            if (onEditVisa) {
+                              onEditVisa(driver);
+                            } else if (onEdit) {
+                              onEdit(driver);
+                            }
+                          }}
+                          className="px-3 py-1.5 bg-surface hover:bg-primary hover:text-white text-primary border border-primary/30 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                          <span>تحديث التأشيرة</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="p-3 bg-surface/90 border border-border rounded-xl space-y-1">
+                        <span className="text-xs font-bold text-text-muted block">
+                          تاريخ انتهاء التأشيرة
+                        </span>
+                        <div className="text-sm font-mono font-black text-slate-900 dark:text-white" dir="ltr">
+                          {visaInfo.expiryDate || 'غير محدد'}
+                        </div>
+                      </div>
+
+                      {visaInfo.notes && (
+                        <div className="p-3 bg-surface/90 border border-border rounded-xl space-y-1">
+                          <span className="text-xs font-bold text-text-muted block">
+                            ملاحظات التأشيرة
+                          </span>
+                          <div className="text-xs font-bold text-slate-800 dark:text-slate-200 break-words">
+                            {visaInfo.notes}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Status Changes History Log */}
                 {localStatusHistory.length > 0 && (

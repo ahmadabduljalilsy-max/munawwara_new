@@ -37,6 +37,7 @@ import { db, auth } from '../lib/firebase';
 import { useLogo } from '../lib/LogoContext';
 import { handleFirestoreError, OperationType } from '../lib/firestoreUtils';
 import { fetchUsersList, queryClient } from '../lib/firestoreQueries';
+import { DEFAULT_EXIT_REENTRY_REMINDER_DAYS, normalizeReminderDays } from '../lib/driverUtils';
 import type { AppUser, UserRole } from '../types';
 
 type SortField = 'displayName' | 'email' | 'role';
@@ -366,6 +367,9 @@ export const AdminPanel: React.FC = () => {
   const [isExporting, setIsExporting] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [importProgress, setImportProgress] = useState<string | null>(null);
+  const [visaReminderDays, setVisaReminderDays] = useState<string>(String(DEFAULT_EXIT_REENTRY_REMINDER_DAYS));
+  const [isSavingReminderDays, setIsSavingReminderDays] = useState(false);
+  const [reminderDaysNotice, setReminderDaysNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const handleExportBackup = async () => {
     setIsExporting(true);
@@ -1501,8 +1505,12 @@ export const AdminPanel: React.FC = () => {
         getDoc(doc(db, 'settings', 'app'))
       ]);
       setUsers(userData);
-      if (settingsSnap.exists() && settingsSnap.data()?.logoURL) {
-        setAppLogo(settingsSnap.data()?.logoURL);
+      if (settingsSnap.exists()) {
+        const settingsData = settingsSnap.data();
+        if (settingsData?.logoURL) {
+          setAppLogo(settingsData.logoURL);
+        }
+        setVisaReminderDays(String(normalizeReminderDays(settingsData?.reminderDays)));
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, 'users');
@@ -1514,6 +1522,34 @@ export const AdminPanel: React.FC = () => {
   useEffect(() => {
     void loadAdminData();
   }, [loadAdminData]);
+
+  const handleSaveReminderDays = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const numericVal = Math.floor(Number(visaReminderDays));
+    if (!Number.isFinite(numericVal) || numericVal < 1 || numericVal > 90) {
+      setReminderDaysNotice({ type: 'error', text: 'يرجى إدخال عدد أيام صحيح بين 1 و 90.' });
+      return;
+    }
+
+    setIsSavingReminderDays(true);
+    setReminderDaysNotice(null);
+    try {
+      await setDoc(doc(db, 'settings', 'app'), {
+        reminderDays: numericVal,
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+      setVisaReminderDays(String(numericVal));
+      setReminderDaysNotice({
+        type: 'success',
+        text: `تم حفظ مهلة التنبيه (${numericVal} ${numericVal === 1 ? 'يوم' : 'أيام'}) بنجاح.`
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'settings/app');
+      setReminderDaysNotice({ type: 'error', text: 'تعذّر حفظ الإعداد، يرجى المحاولة مرة أخرى.' });
+    } finally {
+      setIsSavingReminderDays(false);
+    }
+  };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1697,6 +1733,69 @@ export const AdminPanel: React.FC = () => {
         </div>
 
         <div className="absolute top-0 left-0 w-64 h-64 bg-primary/5 rounded-full blur-3xl -translate-x-1/2 -translate-y-1/2 opacity-50" />
+      </div>
+
+      {/* Exit & Re-entry Visa Reminder Setting */}
+      <div className="bg-surface p-6 rounded-3xl border border-border shadow-sm text-right" dir="rtl">
+        <form onSubmit={handleSaveReminderDays} className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-600 flex items-center justify-center shrink-0">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-black text-text-main">
+                إعدادات تنبيه تأشيرة الخروج والعودة
+              </h3>
+              <p className="text-xs text-text-muted font-bold mt-1">
+                عدد الأيام قبل تاريخ انتهاء التأشيرة لبدء عرض التنبيه والشارة في النظام (الافتراضي: <span dir="ltr" className="font-mono">5</span> أيام).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <label htmlFor="visa-reminder-days-input" className="text-xs font-black text-text-main">
+              تنبيه قبل الانتهاء بـ
+            </label>
+            <input
+              id="visa-reminder-days-input"
+              type="number"
+              min={1}
+              max={90}
+              dir="ltr"
+              value={visaReminderDays}
+              onChange={(e) => {
+                setVisaReminderDays(e.target.value);
+                if (reminderDaysNotice) setReminderDaysNotice(null);
+              }}
+              className="w-24 px-3 py-2 bg-background border border-border focus:border-primary rounded-xl outline-none text-sm font-mono font-black text-center text-text-main"
+            />
+            <span className="text-xs font-bold text-text-muted">أيام</span>
+            <button
+              type="submit"
+              disabled={isSavingReminderDays}
+              className="px-4 py-2 bg-primary hover:bg-primary/90 text-white rounded-xl text-xs font-black transition-all shadow-xs disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+            >
+              {isSavingReminderDays ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5" />
+              )}
+              <span>حفظ الإعداد</span>
+            </button>
+          </div>
+        </form>
+
+        {reminderDaysNotice && (
+          <div
+            className={`mt-3 px-3.5 py-2 rounded-xl text-xs font-bold border ${
+              reminderDaysNotice.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+            }`}
+          >
+            {reminderDaysNotice.text}
+          </div>
+        )}
       </div>
 
       {/* Comprehensive Backup & Restore Center */}

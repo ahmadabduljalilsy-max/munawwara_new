@@ -83,6 +83,7 @@
       "type": "object",
       "properties": {
         "logoURL": { "type": "string" },
+        "reminderDays": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
     },
@@ -100,6 +101,9 @@
         "workplace": { "type": "string" },
         "busNumber": { "type": "string" },
         "notes": { "type": "string" },
+        "exitReentryVisa": { "type": "boolean" },
+        "exitReentryVisaExpiry": { "type": "string" },
+        "exitReentryVisaNotes": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string" }

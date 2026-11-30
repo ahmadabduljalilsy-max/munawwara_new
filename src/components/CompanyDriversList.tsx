@@ -42,10 +42,21 @@ import {
   ChevronDown,
   MoreHorizontal,
   ArrowUpDown,
-  Table2
+  Table2,
+  AlertTriangle,
+  Plane
 } from 'lucide-react';
 import type { CompanyDriver, DriverType, DriverStatus, DriverResponse, Worker } from '../types';
-import { resolveDriverType, getDriverClassification, isDriverActiveInMonitoring, isDriverEndedInMonitoring, getMatchingActiveMonitoringWorker } from '../lib/driverUtils';
+import {
+  resolveDriverType,
+  getDriverClassification,
+  isDriverActiveInMonitoring,
+  isDriverEndedInMonitoring,
+  getMatchingActiveMonitoringWorker,
+  DEFAULT_EXIT_REENTRY_REMINDER_DAYS,
+  getExitReentryVisaInfo,
+  isDriverVisaNeedingAttention
+} from '../lib/driverUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { CompanyDriverDetailsModal } from './CompanyDriverDetailsModal';
 import { DriverResponseLinkModal } from './DriverResponseLinkModal';
@@ -73,6 +84,10 @@ interface CompanyDriversListProps {
   onImport?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onExport: (data: CompanyDriver[]) => void;
   onSyncWithMonitoring?: () => Promise<void> | void;
+  reminderDays?: number;
+  onEditVisa?: (driver: CompanyDriver) => void;
+  visaExpiringFilterActive?: boolean;
+  onVisaExpiringFilterChange?: (active: boolean) => void;
 }
 
 export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
@@ -91,7 +106,11 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
   onDeleteDriverResponse,
   onImport,
   onExport,
-  onSyncWithMonitoring
+  onSyncWithMonitoring,
+  reminderDays = DEFAULT_EXIT_REENTRY_REMINDER_DAYS,
+  onEditVisa,
+  visaExpiringFilterActive,
+  onVisaExpiringFilterChange
 }) => {
   const showSkeleton = useDelayedLoading(isLoading, 200);
   const { showToast } = useToast();
@@ -100,6 +119,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedNationality, setSelectedNationality] = useState<string>('');
   const [selectedClassification, setSelectedClassification] = useState<string>('');
+  const [visaExpiringOnly, setVisaExpiringOnly] = useState<boolean>(Boolean(visaExpiringFilterActive));
   const [showFilters, setShowFilters] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [copiedResponseLink, setCopiedResponseLink] = useState(false);
@@ -110,7 +130,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
   const [isPrintCardModalOpen, setIsPrintCardModalOpen] = useState(false);
   const [cardModalInitialDriver, setCardModalInitialDriver] = useState<CompanyDriver | null>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'compact'>('compact');
-  const [sortBy, setSortBy] = useState<'default' | 'name_asc' | 'name_desc'>('default');
+  const [sortBy, setSortBy] = useState<'default' | 'name_asc' | 'name_desc' | 'visa_expiry_asc'>('default');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
   const [openActionMenuId, setOpenActionMenuId] = useState<string | null>(null);
@@ -252,9 +272,24 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
     return { total, resident, temporary, seasonal, active, onLeave, finalExit, excluded: finalExit, laborTransport, schoolTransport, umrah, intlSyria, intlYemen, activeInMonitoring, uniqueNationalities };
   }, [drivers, workers]);
 
+  React.useEffect(() => {
+    if (typeof visaExpiringFilterActive === 'boolean') {
+      setVisaExpiringOnly(visaExpiringFilterActive);
+    }
+  }, [visaExpiringFilterActive]);
+
+  const setVisaFilter = (next: boolean) => {
+    setVisaExpiringOnly(next);
+    onVisaExpiringFilterChange?.(next);
+  };
+
   const nationalities = useMemo(() => {
     return Array.from(new Set(drivers.map(d => d.nationality).filter(Boolean))).sort();
   }, [drivers]);
+
+  const visaAttentionCount = useMemo(() => {
+    return drivers.filter(d => isDriverVisaNeedingAttention(d, workers, reminderDays)).length;
+  }, [drivers, workers, reminderDays]);
 
   // Filtered drivers
   const filteredDrivers = useMemo(() => {
@@ -284,10 +319,11 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
       const matchesNationality = !selectedNationality || driver.nationality === selectedNationality;
       const matchesClassification = !selectedClassification || 
         (selectedClassification === 'خروج نهائي' ? isDriverFinal : classification === selectedClassification);
+      const matchesVisaExpiring = !visaExpiringOnly || isDriverVisaNeedingAttention(driver, workers, reminderDays);
 
-      return matchesSearch && matchesType && matchesStatus && matchesNationality && matchesClassification;
+      return matchesSearch && matchesType && matchesStatus && matchesNationality && matchesClassification && matchesVisaExpiring;
     });
-  }, [drivers, workers, searchTerm, selectedType, selectedStatus, selectedNationality, selectedClassification]);
+  }, [drivers, workers, searchTerm, selectedType, selectedStatus, selectedNationality, selectedClassification, visaExpiringOnly, reminderDays]);
 
   // Filtered stats for live driver count display
   const filteredStats = useMemo(() => {
@@ -317,6 +353,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
       selectedNationality || 
       selectedType !== 'all' || 
       selectedClassification || 
+      visaExpiringOnly ||
       searchTerm.trim()
     );
 
@@ -336,7 +373,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
       isFiltered,
       percentage: Math.min(percentage, 100)
     };
-  }, [filteredDrivers, stats.total, workers, selectedStatus, selectedNationality, selectedType, selectedClassification, searchTerm]);
+  }, [filteredDrivers, stats.total, workers, selectedStatus, selectedNationality, selectedType, selectedClassification, visaExpiringOnly, searchTerm]);
 
   // Sorted drivers
   const sortedDrivers = useMemo(() => {
@@ -346,6 +383,15 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
       list.sort((a, b) => (a.fullName || '').localeCompare(b.fullName || '', 'ar'));
     } else if (sortBy === 'name_desc') {
       list.sort((a, b) => (b.fullName || '').localeCompare(a.fullName || '', 'ar'));
+    } else if (sortBy === 'visa_expiry_asc') {
+      list.sort((a, b) => {
+        const aExp = a.exitReentryVisa && a.exitReentryVisaExpiry ? a.exitReentryVisaExpiry.trim() : '';
+        const bExp = b.exitReentryVisa && b.exitReentryVisaExpiry ? b.exitReentryVisaExpiry.trim() : '';
+        if (aExp && bExp) return aExp.localeCompare(bExp);
+        if (aExp) return -1;
+        if (bExp) return 1;
+        return (a.fullName || '').localeCompare(b.fullName || '', 'ar');
+      });
     }
     return list;
   }, [filteredDrivers, sortBy]);
@@ -353,7 +399,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
   // Reset page when filtering or sorting
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, selectedType, selectedStatus, selectedNationality, selectedClassification, sortBy]);
+  }, [searchTerm, selectedType, selectedStatus, selectedNationality, selectedClassification, visaExpiringOnly, sortBy]);
 
   const totalPages = Math.ceil(sortedDrivers.length / itemsPerPage);
 
@@ -791,6 +837,34 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
               )}
             </div>
 
+            <button
+              type="button"
+              onClick={() => setVisaFilter(!visaExpiringOnly)}
+              className={`px-3 py-2 rounded-lg transition-all border flex items-center gap-2 shrink-0 cursor-pointer text-xs font-black ${
+                visaExpiringOnly
+                  ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                  : visaAttentionCount > 0
+                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700 hover:bg-amber-100'
+                  : 'bg-surface text-text-muted border-border hover:bg-background'
+              }`}
+              title="عرض السائقين ذوي تأشيرات الخروج والعودة المنتهية أو القريبة من الانتهاء"
+            >
+              <Plane className="w-4 h-4 shrink-0" />
+              <span>تأشيرات تنتهي قريباً</span>
+              <span
+                dir="ltr"
+                className={`px-2 py-0.5 rounded-full text-xs font-mono font-black ${
+                  visaExpiringOnly
+                    ? 'bg-white/20 text-white'
+                    : visaAttentionCount > 0
+                    ? 'bg-amber-500 text-white'
+                    : 'bg-slate-200 dark:bg-slate-800 text-text-muted'
+                }`}
+              >
+                {visaAttentionCount}
+              </span>
+            </button>
+
             <button 
               onClick={() => setShowFilters(!showFilters)}
               className={`p-2.5 rounded-lg transition-all border flex items-center gap-2 cursor-pointer ${
@@ -820,6 +894,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                 <option value="default">فرز: الافتراضي</option>
                 <option value="name_asc">الاسم (أ - ي)</option>
                 <option value="name_desc">الاسم (ي - أ)</option>
+                <option value="visa_expiry_asc">أقرب انتهاء تأشيرة</option>
               </select>
             </div>
 
@@ -1033,6 +1108,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                         setSelectedNationality('');
                         setSelectedType('all');
                         setSelectedClassification('');
+                        setVisaFilter(false);
                         setSearchTerm('');
                       }}
                       className="h-[38px] w-full px-3 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs active:scale-[0.98]"
@@ -1139,6 +1215,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                     <th className="py-3 px-3 whitespace-nowrap">رقم الإقامة</th>
                     <th className="py-3 px-3 whitespace-nowrap">الحافلة</th>
                     <th className="py-3 px-3 whitespace-nowrap">الحالة</th>
+                    <th className="py-3 px-3 whitespace-nowrap">التأشيرة</th>
                     <th className="py-3 px-3 whitespace-nowrap text-center">إجراءات</th>
                   </tr>
                 </thead>
@@ -1148,6 +1225,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                     const statusBadge = getStatusBadge(driver.status);
                     const classification = getDriverClassification(driver, workers);
                     const isFinalExit = classification === 'خروج نهائي' || driver.status === 'خروج نهائي' || driver.status === 'مستبعد';
+                    const visaInfo = getExitReentryVisaInfo(driver, reminderDays);
                     const cleanPhone = cleanSaudiPhone(driver.mobileNumber);
                     const driverRespList = driverResponses.filter(
                       r => r.driverId === driver.id || (driver.serialNumber && r.driverSerialNumber === driver.serialNumber)
@@ -1341,6 +1419,24 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                           )}
                         </td>
 
+                        {/* 9.5 التأشيرة (شارة تنبيه استثنائية عند القرب من الانتهاء أو الانتهاء فقط) */}
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          {!isFinalExit && (visaInfo.status === 'expiring' || visaInfo.status === 'expired') ? (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black border ${
+                                visaInfo.status === 'expired'
+                                  ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+                                  : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700'
+                              }`}
+                            >
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              <span>{visaInfo.badgeLabel}</span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-300 dark:text-slate-600">—</span>
+                          )}
+                        </td>
+
                         {/* 10. إجراءات: عرض التفاصيل + رد + قائمة ⋯ */}
                         <td className="py-2.5 px-3 whitespace-nowrap text-center" onClick={(e) => e.stopPropagation()}>
                           <div className="inline-flex items-center justify-center gap-1.5 relative">
@@ -1473,6 +1569,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
 
                 const showTypeException = effectiveType === 'موسمي' || effectiveType === 'مؤقت';
                 const showStatusException = isFinalExit || driver.status === 'في إجازة';
+                const visaInfo = getExitReentryVisaInfo(driver, reminderDays);
 
                 return (
                   <motion.div
@@ -1582,6 +1679,19 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-medium">
                             <Globe className="w-2.5 h-2.5" />
                             <span>{driver.nationality}</span>
+                          </span>
+                        )}
+
+                        {!isFinalExit && (visaInfo.status === 'expiring' || visaInfo.status === 'expired') && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs font-black ${
+                              visaInfo.status === 'expired'
+                                ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+                                : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700'
+                            }`}
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{visaInfo.badgeLabel}</span>
                           </span>
                         )}
                       </div>
@@ -1829,6 +1939,16 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
             secondaryActionLabel={isAdmin && onImport ? 'استيراد من Excel' : undefined}
             onSecondaryAction={isAdmin && onImport ? () => fileInputRef.current?.click() : undefined}
           />
+        ) : visaExpiringOnly ? (
+          <EmptyState
+            icon={Plane}
+            title="لا توجد تأشيرات خروج وعودة تنتهي قريباً"
+            description="لا يوجد حالياً سائقون لديهم تأشيرة خروج وعودة منتهية أو ضمن فترة التنبيه."
+            actionLabel="إلغاء تصفية التأشيرات"
+            onAction={() => {
+              setVisaFilter(false);
+            }}
+          />
         ) : (
           <EmptyState
             icon={Search}
@@ -1841,6 +1961,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
               setSelectedStatus('all');
               setSelectedNationality('');
               setSelectedClassification('');
+              setVisaFilter(false);
               setSortBy('default');
             }}
           />
@@ -1919,6 +2040,8 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
         isAdmin={isAdmin}
         onClose={() => setSelectedDriverForDetails(null)}
         onEdit={onEdit}
+        reminderDays={reminderDays}
+        onEditVisa={onEditVisa}
         onDelete={(d) => setDeleteModal({ 
           isOpen: true, 
           id: d.id, 

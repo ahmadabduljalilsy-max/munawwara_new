@@ -31,7 +31,17 @@ import { handleFirestoreError, OperationType } from './lib/firestoreUtils';
 import { parseExcel, parseWorkersExcel, exportToExcel, exportWorkersToExcel, exportSalariesToExcel, exportCompanyDriversToExcel, parseCompanyDriversExcel } from './lib/excelService';
 import { getGoogleSheetSettings, syncResponseToGoogleSheet } from './lib/googleSheetService';
 import { generatePdf } from './lib/pdfService';
-import { isDriverActiveInMonitoring, isDriverEndedInMonitoring, getDriverClassification, getMatchingActiveMonitoringWorker, getMatchingWorkerByIqama, isSchoolTransportLocation } from './lib/driverUtils';
+import {
+  isDriverActiveInMonitoring,
+  isDriverEndedInMonitoring,
+  getDriverClassification,
+  getMatchingActiveMonitoringWorker,
+  getMatchingWorkerByIqama,
+  isSchoolTransportLocation,
+  DEFAULT_EXIT_REENTRY_REMINDER_DAYS,
+  normalizeReminderDays,
+  isDriverVisaNeedingAttention
+} from './lib/driverUtils';
 import type { Bus, Worker, SalaryRecord, CompanyDriver, DriverStatus, DriverResponse } from './types';
 
 function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: () => void }) {
@@ -57,6 +67,9 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
   const [editingWorker, setEditingWorker] = useState<Worker|null>(null);
   const [isCompanyDriverFormOpen, setIsCompanyDriverFormOpen] = useState(false);
   const [editingCompanyDriver, setEditingCompanyDriver] = useState<CompanyDriver|null>(null);
+  const [focusDriverVisaOnOpen, setFocusDriverVisaOnOpen] = useState(false);
+  const [driversVisaFilterActive, setDriversVisaFilterActive] = useState(false);
+  const [visaReminderDays, setVisaReminderDays] = useState<number>(DEFAULT_EXIT_REENTRY_REMINDER_DAYS);
   const [reportConfig, setReportConfig] = useState<{title: string, buses?: Bus[], workers?: Worker[], salaries?: SalaryRecord[], stats: any}|null>(null);
   const [isAnnouncementModalOpen, setIsAnnouncementModalOpen] = useState(false);
   const [selectedLocationForView, setSelectedLocationForView] = useState<string | null>(null);
@@ -195,12 +208,18 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
         setDriverResponses(list);
       }, (error) => handleFirestoreError(error, OperationType.GET, pathResponses));
 
+      // Realtime listener for app settings (reminderDays for exit & re-entry visa)
+      const unsubAppSettings = onSnapshot(doc(db, 'settings', 'app'), (snap) => {
+        setVisaReminderDays(normalizeReminderDays(snap.data()?.reminderDays));
+      }, (err) => console.warn('settings/app listener error:', err));
+
       return () => {
         unsubBuses();
         unsubWorkers();
         unsubSalaries();
         unsubCompanyDrivers();
         unsubDriverResponses();
+        unsubAppSettings();
       };
     }
   }, [user, profile]);
@@ -292,8 +311,20 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
     return companyDrivers.filter(d => !pendingDeletedDriverIds.includes(d.id));
   }, [companyDrivers, pendingDeletedDriverIds]);
 
+  const driversVisaAttentionCount = useMemo(() => {
+    if (!isSuperAdmin) return 0;
+    return visibleCompanyDrivers.filter(d => isDriverVisaNeedingAttention(d, workers, visaReminderDays)).length;
+  }, [visibleCompanyDrivers, workers, visaReminderDays, isSuperAdmin]);
+
   const headerAlerts = useMemo(() => {
     const list: Array<{ id: string; title: string; subtitle?: string }> = [];
+    if (isSuperAdmin && driversVisaAttentionCount > 0) {
+      list.push({
+        id: 'drivers-exit-reentry-visa',
+        title: `تأشيرات خروج وعودة (${driversVisaAttentionCount})`,
+        subtitle: `تنتهي خلال ${visaReminderDays} أيام أو منتهية`
+      });
+    }
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const inSevenDays = new Date(today);
@@ -313,7 +344,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
     });
 
     return list.slice(0, 10);
-  }, [workers]);
+  }, [workers, isSuperAdmin, driversVisaAttentionCount, visaReminderDays]);
 
   // Public standalone driver response portal (no authentication required)
   if (isPublicResponsePage) {
@@ -995,8 +1026,18 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
           busNumber: editingCompanyDriver.busNumber || '',
           status: editingCompanyDriver.status || 'نشط',
           statusUpdatedAt: editingCompanyDriver.statusUpdatedAt || finalStatusDate,
-          notes: editingCompanyDriver.notes || ''
+          notes: editingCompanyDriver.notes || '',
+          exitReentryVisa: Boolean(editingCompanyDriver.exitReentryVisa),
+          exitReentryVisaExpiry: editingCompanyDriver.exitReentryVisaExpiry || '',
+          exitReentryVisaNotes: editingCompanyDriver.exitReentryVisaNotes || ''
         };
+
+        const visaChanged = (
+          focusDriverVisaOnOpen ||
+          Boolean(cleaned.exitReentryVisa) !== Boolean(editingCompanyDriver.exitReentryVisa) ||
+          (cleaned.exitReentryVisaExpiry || '') !== (editingCompanyDriver.exitReentryVisaExpiry || '') ||
+          (cleaned.exitReentryVisaNotes || '') !== (editingCompanyDriver.exitReentryVisaNotes || '')
+        );
 
         await updateDoc(doc(db, 'company_drivers', targetId), {
           ...cleaned,
@@ -1046,7 +1087,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
         }
 
         showToast({
-          message: 'تم تحديث بيانات السائق',
+          message: visaChanged ? 'تم حفظ التأشيرة' : 'تم تحديث بيانات السائق',
           onUndo: async () => {
             await updateDoc(doc(db, 'company_drivers', targetId), {
               ...previousSnapshot,
@@ -1082,7 +1123,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
         });
 
         showToast({
-          message: 'تم تحديث بيانات السائق',
+          message: cleaned.exitReentryVisa ? 'تم حفظ التأشيرة' : 'تم تحديث بيانات السائق',
           onUndo: async () => {
             await deleteDoc(doc(db, 'company_drivers', createdRef.id));
           }
@@ -1090,6 +1131,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
       }
       setIsCompanyDriverFormOpen(false);
       setEditingCompanyDriver(null);
+      setFocusDriverVisaOnOpen(false);
     } catch (error) {
       if (error instanceof Error && (error.message.includes('مسجل مسبقاً') || error.message.includes('خروج نهائي'))) {
         throw error;
@@ -1504,7 +1546,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
   };
 
   return (
-    <Layout activeTab={activeTab} setActiveTab={setActiveTab} alerts={headerAlerts}>
+    <Layout activeTab={activeTab} setActiveTab={setActiveTab} alerts={headerAlerts} driversVisaAlertCount={driversVisaAttentionCount}>
       <AnimatePresence mode="wait">
         <motion.div
            key={activeTab}
@@ -1522,10 +1564,15 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
               workersCount={activeWorkersCount}
               driverResponses={driverResponses}
               companyDrivers={visibleCompanyDrivers}
+              reminderDays={visaReminderDays}
               isLoading={!busesLoaded || !workersLoaded}
               onOpenResponsePage={onOpenPublicResponsePage}
               onOpenAnnouncement={() => setIsAnnouncementModalOpen(true)}
               onNavigateToDrivers={() => setActiveTab('drivers')}
+              onNavigateToExpiringVisas={isSuperAdmin ? () => {
+                setDriversVisaFilterActive(true);
+                setActiveTab('drivers');
+              } : undefined}
               onNavigateToFleet={() => setActiveTab('fleet')}
               onNavigateToReports={isSuperAdmin ? () => setActiveTab('reports') : undefined}
               onNavigateToLocations={() => { setSelectedLocationForView(null); setActiveTab('locations'); }}
@@ -1595,6 +1642,9 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
               workers={workers}
               isAdmin={isSuperAdmin}
               isLoading={!driversLoaded}
+              reminderDays={visaReminderDays}
+              visaExpiringFilterActive={driversVisaFilterActive}
+              onVisaExpiringFilterChange={setDriversVisaFilterActive}
               driverResponses={driverResponses}
               onOpenDriverResponse={(driver) => {
                 setPrefilledResponseDriver(driver || null);
@@ -1602,8 +1652,9 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
               }}
               onOpenPublicResponsePage={onOpenPublicResponsePage}
               onDeleteDriverResponse={handleDeleteDriverResponse}
-              onAdd={() => { setEditingCompanyDriver(null); setIsCompanyDriverFormOpen(true); }}
-              onEdit={(driver) => { setEditingCompanyDriver(driver); setIsCompanyDriverFormOpen(true); }}
+              onAdd={() => { setEditingCompanyDriver(null); setFocusDriverVisaOnOpen(false); setIsCompanyDriverFormOpen(true); }}
+              onEdit={(driver) => { setEditingCompanyDriver(driver); setFocusDriverVisaOnOpen(false); setIsCompanyDriverFormOpen(true); }}
+              onEditVisa={(driver) => { setEditingCompanyDriver(driver); setFocusDriverVisaOnOpen(true); setIsCompanyDriverFormOpen(true); }}
               onDelete={handleDeleteCompanyDriver}
               onDeleteAll={handleDeleteAllCompanyDrivers}
               onStatusChange={handleUpdateCompanyDriverStatus}
@@ -1657,8 +1708,9 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
           buses={buses}
           workers={workers}
           isOpen={isCompanyDriverFormOpen}
+          focusVisaField={focusDriverVisaOnOpen}
           onSave={handleSaveCompanyDriver}
-          onClose={() => { setIsCompanyDriverFormOpen(false); setEditingCompanyDriver(null); }}
+          onClose={() => { setIsCompanyDriverFormOpen(false); setEditingCompanyDriver(null); setFocusDriverVisaOnOpen(false); }}
         />
       )}
 

@@ -105,6 +105,7 @@ export interface AppUser {
 
 export interface AppSettings {
   logoURL: string;
+  reminderDays?: number;
   updatedAt?: any;
 }
 
@@ -131,6 +132,9 @@ export interface CompanyDriver {
   workplace?: string; // مكان العمل (legacy/متوافق)
   busNumber?: string; // رقم الحافلة
   notes?: string;
+  exitReentryVisa?: boolean; // هل لديه تأشيرة خروج وعودة
+  exitReentryVisaExpiry?: string; // تاريخ انتهاء تأشيرة الخروج والعودة YYYY-MM-DD
+  exitReentryVisaNotes?: string; // ملاحظات التأشيرة (اختياري: رقم التأشيرة أو ملاحظة)
   createdAt?: any;
   updatedAt?: any;
   createdBy?: string;

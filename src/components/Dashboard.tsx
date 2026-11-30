@@ -58,7 +58,16 @@ import {
 } from 'recharts';
 import type { Bus as BusType, Worker as WorkerType, DriverResponse, CompanyDriver } from '../types';
 import { normalizeBusLocation } from '../lib/locationUtils';
-import { resolveDriverType, getDriverClassification, isDriverActiveInMonitoring, isWorkerActiveInMonitoring, isDriverEndedInMonitoring } from '../lib/driverUtils';
+import {
+  resolveDriverType,
+  getDriverClassification,
+  isDriverActiveInMonitoring,
+  isWorkerActiveInMonitoring,
+  isDriverEndedInMonitoring,
+  DEFAULT_EXIT_REENTRY_REMINDER_DAYS,
+  normalizeReminderDays,
+  isDriverVisaNeedingAttention
+} from '../lib/driverUtils';
 import { DmtcLogo } from './DmtcLogo';
 import { DashboardSkeleton, useDelayedLoading } from './Skeleton';
 import { EmptyState } from './EmptyState';
@@ -71,10 +80,12 @@ interface DashboardProps {
   workersCount?: number;
   driverResponses?: DriverResponse[];
   companyDrivers?: CompanyDriver[];
+  reminderDays?: number;
   isLoading?: boolean;
   onOpenResponsePage?: () => void;
   onOpenAnnouncement?: () => void;
   onNavigateToDrivers?: () => void;
+  onNavigateToExpiringVisas?: () => void;
   onNavigateToFleet?: () => void;
   onNavigateToReports?: () => void;
   onNavigateToLocations?: () => void;
@@ -119,15 +130,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
   workersCount = 0,
   driverResponses = [],
   companyDrivers = [],
+  reminderDays = DEFAULT_EXIT_REENTRY_REMINDER_DAYS,
   isLoading = false,
   onOpenResponsePage,
   onOpenAnnouncement,
   onNavigateToDrivers,
+  onNavigateToExpiringVisas,
   onNavigateToFleet,
   onNavigateToReports
 }) => {
   const showSkeleton = useDelayedLoading(isLoading, 200);
   const totalBuses = buses.length;
+  const effectiveReminderDays = normalizeReminderDays(reminderDays);
+  const expiringVisaCount = React.useMemo(() => {
+    return companyDrivers.filter(d => isDriverVisaNeedingAttention(d, workers, effectiveReminderDays)).length;
+  }, [companyDrivers, workers, effectiveReminderDays]);
   const [copiedResponseLink, setCopiedResponseLink] = useState(false);
   const [chartTab, setChartTab] = useState<'year' | 'brand'>('year');
   const [selectedLocation, setSelectedLocation] = useState<string | null>(null);
@@ -821,6 +838,42 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </button>
         </div>
       </motion.div>
+      )}
+
+      {/* Exit & Re-entry Visa Expiry Alert Banner (يظهر فقط عند وجود حالات) */}
+      {expiringVisaCount > 0 && profile?.role === 'admin' && (
+        <motion.div
+          initial={{ opacity: 0, y: -4 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-2xl px-4 sm:px-5 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-2xs">
+              <AlertTriangle className="w-4 h-4" />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs sm:text-sm font-black text-amber-950 dark:text-amber-100">
+                تأشيرات خروج وعودة تنتهي خلال <span dir="ltr" className="font-mono">{effectiveReminderDays}</span> أيام
+              </span>
+              <span
+                dir="ltr"
+                className="px-2.5 py-0.5 rounded-full bg-amber-600 text-white text-xs font-mono font-black"
+              >
+                {expiringVisaCount}
+              </span>
+            </div>
+          </div>
+
+          {onNavigateToExpiringVisas && (
+            <button
+              type="button"
+              onClick={onNavigateToExpiringVisas}
+              className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black transition-all shadow-xs cursor-pointer active:scale-95"
+            >
+              عرض
+            </button>
+          )}
+        </motion.div>
       )}
 
       {/* 1. Operations Hub & Readiness Summary Top Bar — Executive Operations UI */}

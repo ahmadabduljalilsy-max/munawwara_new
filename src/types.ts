@@ -67,6 +67,10 @@ export interface SalaryRecord {
   workerId: string;
   workerName: string;
   workerNumber: string;
+  iqamaNumber?: string;
+  borderNumber?: string;
+  nationalId?: string;
+  nationality?: string;
   month: string; // YYYY-MM
   baseSalary: number;
   workingDays?: number; // عدد أيام العمل الفعلية للشهر (افتراضياً 30 يوم)

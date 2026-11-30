@@ -1615,6 +1615,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
             <SalaryList 
               workers={workers}
               salaries={salaries}
+              companyDrivers={visibleCompanyDrivers}
               isAdmin={isSuperAdmin}
               onSaveSalary={handleSaveSalary}
               onUpdateSalary={handleUpdateSalary}

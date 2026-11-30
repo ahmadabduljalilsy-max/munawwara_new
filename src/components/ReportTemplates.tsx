@@ -188,6 +188,8 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, buses, workers, s
             <tr className="bg-[#F1F5F9] text-right text-[#334155] border-b-2 border-[#94A3B8]">
               <th className="border border-[#CBD5E1] p-2.5 text-center font-bold w-8">م</th>
               <th className="border border-[#CBD5E1] p-2.5 text-right font-bold">الموظف / الرقم الوظيفي</th>
+              <th className="border border-[#CBD5E1] p-2.5 text-center font-bold">رقم الإقامة / الحدود</th>
+              <th className="border border-[#CBD5E1] p-2.5 text-center font-bold">الجنسية</th>
               <th className="border border-[#CBD5E1] p-2.5 text-right font-bold">موقع العمل</th>
               <th className="border border-[#CBD5E1] p-2.5 text-center font-bold">الأساسي الشهري</th>
               <th className="border border-[#CBD5E1] p-2.5 text-center font-bold">أيام العمل</th>
@@ -203,6 +205,7 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, buses, workers, s
             {salaries.map((salary, index) => {
               const days = salary.workingDays !== undefined ? salary.workingDays : 30;
               const earnedBase = salary.earnedBaseSalary !== undefined ? salary.earnedBaseSalary : salary.baseSalary;
+              const identityNumber = salary.iqamaNumber || salary.borderNumber || salary.nationalId || '-';
               return (
                 <tr key={salary.id || salary.workerId} className={index % 2 === 0 ? 'bg-white hover:bg-slate-50' : 'bg-slate-50/50 hover:bg-slate-50'}>
                   <td className="border border-[#CBD5E1] p-2 text-center text-slate-500 font-mono font-bold">
@@ -211,6 +214,12 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, buses, workers, s
                   <td className="border border-[#CBD5E1] p-2 font-bold">
                     <div className="font-bold text-[#1F2937]">{salary.workerName}</div>
                     <div className="text-[9px] text-[#4B5563] font-mono mt-0.5">{salary.workerNumber}</div>
+                  </td>
+                  <td className="border border-[#CBD5E1] p-2 text-center font-mono font-semibold text-slate-700" dir="ltr">
+                    {identityNumber}
+                  </td>
+                  <td className="border border-[#CBD5E1] p-2 text-center text-slate-700 font-semibold">
+                    {salary.nationality || '-'}
                   </td>
                   <td className="border border-[#CBD5E1] p-2 text-[#475569] font-semibold">
                     {salary.workLocation || '-'}
@@ -256,7 +265,7 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, buses, workers, s
 
             {/* Totals Row */}
             <tr className="bg-slate-100/90 font-bold border-t-2 border-slate-300 text-slate-800">
-              <td colSpan={3} className="border border-[#CBD5E1] p-2.5 text-right font-black text-slate-700 bg-slate-100">
+              <td colSpan={5} className="border border-[#CBD5E1] p-2.5 text-right font-black text-slate-700 bg-slate-100">
                 إجمالي الكشف المالي ({salaries.length} موظف مستحق)
               </td>
               <td className="border border-[#CBD5E1] p-2.5 text-center font-black text-slate-800 bg-slate-100">

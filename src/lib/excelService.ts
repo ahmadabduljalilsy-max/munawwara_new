@@ -709,6 +709,8 @@ export const exportSalariesToExcel = (data: any[]) => {
     'الشهر': s.month,
     'الرقم الوظيفي': s.workerNumber,
     'اسم العامل / السائق': s.workerName,
+    'رقم الإقامة / رقم الحدود': s.iqamaNumber || s.borderNumber || s.nationalId || '',
+    'الجنسية': s.nationality || '',
     'موقع العمل': normalizeBusLocation(s.workLocation),
     'الراتب الأساسي الشهري': s.baseSalary,
     'أيام العمل الفعلية (من 30)': s.workingDays !== undefined ? s.workingDays : 30,

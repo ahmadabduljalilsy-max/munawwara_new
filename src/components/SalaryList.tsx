@@ -21,7 +21,7 @@ import {
   Info,
   RotateCcw
 } from 'lucide-react';
-import { Worker, SalaryRecord } from '../types';
+import { Worker, SalaryRecord, CompanyDriver } from '../types';
 import { normalizeBusLocation } from '../lib/locationUtils';
 import { useDebounce } from '../lib/useDebounce';
 import { calculateWorkerWorkingDays, calculateSalaryComponents } from '../lib/salaryCalculator';
@@ -29,6 +29,7 @@ import { calculateWorkerWorkingDays, calculateSalaryComponents } from '../lib/sa
 interface SalaryListProps {
   workers: Worker[];
   salaries: SalaryRecord[];
+  companyDrivers?: CompanyDriver[];
   isAdmin: boolean;
   onSaveSalary: (record: Omit<SalaryRecord, 'id'>) => void;
   onUpdateSalary: (id: string, updates: Partial<SalaryRecord>) => void;
@@ -39,6 +40,7 @@ interface SalaryListProps {
 export const SalaryList: React.FC<SalaryListProps> = ({ 
   workers, 
   salaries, 
+  companyDrivers = [],
   isAdmin, 
   onSaveSalary,
   onUpdateSalary,
@@ -383,13 +385,55 @@ export const SalaryList: React.FC<SalaryListProps> = ({
     };
   }, [filteredWorkers, monthSalariesMap, localSalaries, selectedMonth]);
 
+  const driverLookups = useMemo(() => {
+    const byIdNum = new Map<string, CompanyDriver>();
+    const bySerial = new Map<string, CompanyDriver>();
+    const byName = new Map<string, CompanyDriver>();
+
+    companyDrivers.forEach(d => {
+      const iqama = (d.iqamaNumber || '').trim();
+      const border = (d.borderNumber || '').trim();
+      const serial = d.serialNumber ? String(d.serialNumber).trim() : '';
+      const name = (d.fullName || '').trim().replace(/\s+/g, ' ');
+      if (iqama && !byIdNum.has(iqama)) byIdNum.set(iqama, d);
+      if (border && !byIdNum.has(border)) byIdNum.set(border, d);
+      if (serial && !bySerial.has(serial)) bySerial.set(serial, d);
+      if (name && !byName.has(name)) byName.set(name, d);
+    });
+
+    return { byIdNum, bySerial, byName };
+  }, [companyDrivers]);
+
   const getAllWorkerSalaryRecords = () => {
     return filteredWorkers.map(worker => {
       const d = getWorkerSalaryData(worker);
+      const workerIqama = (worker.iqamaNumber || '').trim();
+      const workerNational = (worker.nationalId || '').trim();
+      const workerSerial = (worker.fleetSerialNumber || '').trim();
+      const workerName = (worker.name || '').trim().replace(/\s+/g, ' ');
+
+      const matchedDriver =
+        (workerIqama ? driverLookups.byIdNum.get(workerIqama) : undefined) ||
+        (workerNational ? driverLookups.byIdNum.get(workerNational) : undefined) ||
+        (workerSerial ? driverLookups.bySerial.get(workerSerial) : undefined) ||
+        (workerName ? driverLookups.byName.get(workerName) : undefined);
+
+      const resolvedIqama = workerIqama || (matchedDriver?.iqamaNumber || '').trim();
+      const resolvedBorder = ((worker as any).borderNumber || matchedDriver?.borderNumber || '').trim();
+      const resolvedNationality = (
+        (worker as any).nationality ||
+        matchedDriver?.nationality ||
+        (workerNational && !workerIqama ? 'السعودية' : '')
+      ).trim();
+
       return {
         workerId: d.workerId,
         workerName: d.workerName,
         workerNumber: d.workerNumber,
+        iqamaNumber: resolvedIqama,
+        borderNumber: resolvedBorder,
+        nationalId: workerNational,
+        nationality: resolvedNationality,
         month: d.month,
         baseSalary: d.baseSalary,
         workingDays: d.workingDays,

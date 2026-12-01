@@ -2,9 +2,11 @@ import React from 'react';
 import { Bus, Worker, SalaryRecord } from '../types';
 import { useLogo, DEFAULT_LOGO } from '../lib/LogoContext';
 import { normalizeBusLocation } from '../lib/locationUtils';
+import { getSalarySegmentDisplayBounds } from '../lib/excelService';
 
 interface ReportProps {
   title: string;
+  subtitle?: string;
   buses?: Bus[];
   workers?: Worker[];
   salaries?: SalaryRecord[];
@@ -12,7 +14,7 @@ interface ReportProps {
   stats?: any;
 }
 
-export const ReportTemplate: React.FC<ReportProps> = ({ title, buses, workers, salaries, generatedBy, stats }) => {
+export const ReportTemplate: React.FC<ReportProps> = ({ title, subtitle, buses, workers, salaries, generatedBy, stats }) => {
   const { logoURL } = useLogo();
   const now = new Date().toLocaleString('ar-SA');
 
@@ -46,9 +48,12 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, buses, workers, s
         </div>
       </div>
 
-      <h2 className="text-xl font-bold text-center mb-8 bg-[#F9FAFB] py-3 rounded-xl border border-[#E5E7EB]">
-        {title}
-      </h2>
+      <div className="mb-8 bg-[#F9FAFB] py-3 px-4 rounded-xl border border-[#E5E7EB] text-center">
+        <h2 className="text-xl font-bold">{title}</h2>
+        {subtitle && (
+          <p className="text-xs font-bold text-[#4B5563] mt-1.5">{subtitle}</p>
+        )}
+      </div>
 
       {/* Summary Stats if available */}
       {stats && (
@@ -206,6 +211,100 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, buses, workers, s
               const days = salary.workingDays !== undefined ? salary.workingDays : 30;
               const earnedBase = salary.earnedBaseSalary !== undefined ? salary.earnedBaseSalary : salary.baseSalary;
               const identityNumber = salary.iqamaNumber || salary.borderNumber || salary.nationalId || '-';
+              const visibleSegments = (salary.segments || []).filter((seg) => Number(seg.days) > 0);
+              const isMultiSegment = visibleSegments.length > 1;
+              const rowBg = index % 2 === 0 ? 'bg-white' : 'bg-slate-50/50';
+
+              if (isMultiSegment) {
+                return (
+                  <React.Fragment key={salary.id || salary.workerId}>
+                    {visibleSegments.map((seg, segIdx) => {
+                      const bounds = getSalarySegmentDisplayBounds(seg, salary.month);
+                      return (
+                        <tr key={`${salary.id || salary.workerId}_seg_${segIdx}`} className={`${rowBg} text-slate-700`}>
+                          <td className="border border-[#CBD5E1] p-2 text-center text-slate-500 font-mono font-bold">
+                            {segIdx === 0 ? index + 1 : '↳'}
+                          </td>
+                          <td className="border border-[#CBD5E1] p-2">
+                            <div className="font-bold text-[#1F2937]">{salary.workerName}</div>
+                            <div className="text-[10px] text-[#4B5563] font-mono mt-0.5">
+                              {salary.workerNumber} · فترة {segIdx + 1}/{visibleSegments.length}
+                            </div>
+                          </td>
+                          <td className="border border-[#CBD5E1] p-2 text-center font-mono font-semibold text-slate-700" dir="ltr">
+                            {identityNumber}
+                          </td>
+                          <td className="border border-[#CBD5E1] p-2 text-center text-slate-700 font-semibold">
+                            {salary.nationality || '-'}
+                          </td>
+                          <td className="border border-[#CBD5E1] p-2 text-[#475569] font-semibold">
+                            <div>{normalizeBusLocation(seg.workplace || salary.workLocation) || '-'}</div>
+                            <div className="text-[10px] text-slate-500 font-mono mt-0.5" dir="ltr">
+                              {bounds.from} → {bounds.to}
+                            </div>
+                          </td>
+                          <td className="border border-[#CBD5E1] p-2 text-center font-semibold text-slate-700">
+                            {seg.basicSalary.toLocaleString()} ريال
+                          </td>
+                          <td className="border border-[#CBD5E1] p-2 text-center font-bold text-slate-800">
+                            {seg.days} / 30
+                          </td>
+                          <td className="border border-[#CBD5E1] p-2 text-center font-semibold text-slate-800">
+                            {seg.earnedBase.toLocaleString()} ريال
+                          </td>
+                          <td className="border border-[#CBD5E1] p-2 text-center text-slate-400">-</td>
+                          <td className="border border-[#CBD5E1] p-2 text-center text-slate-400">-</td>
+                          <td className="border border-[#CBD5E1] p-2 text-center text-slate-400">-</td>
+                          <td className="border border-[#CBD5E1] p-2 text-center text-slate-400">-</td>
+                          <td className="border border-[#CBD5E1] p-2 text-right text-[10px] text-slate-500">
+                            {seg.basicSource === 'assumed' ? 'راتب مفترض' : '-'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    <tr className="bg-indigo-50/70 font-bold border-b-2 border-slate-300">
+                      <td className="border border-[#CBD5E1] p-2 text-center text-indigo-700 font-bold">Σ</td>
+                      <td colSpan={4} className="border border-[#CBD5E1] p-2 text-right text-indigo-950 font-black">
+                        إجمالي العامل: {salary.workerName} (انتقل خلال الشهر · {visibleSegments.length} فترات)
+                      </td>
+                      <td className="border border-[#CBD5E1] p-2 text-center text-slate-600">-</td>
+                      <td className="border border-[#CBD5E1] p-2 text-center font-black text-indigo-900">
+                        {days} / 30
+                      </td>
+                      <td className="border border-[#CBD5E1] p-2 text-center font-black text-indigo-900">
+                        {earnedBase.toLocaleString()} ريال
+                      </td>
+                      <td className="border border-[#CBD5E1] p-2 text-center">
+                        <div className="font-semibold text-slate-700">
+                          {salary.extraHoursValue.toLocaleString()} ريال
+                        </div>
+                        {salary.extraHours > 0 && (
+                          <div className="text-[10px] text-slate-500 mt-0.5">({salary.extraHours} ساعة)</div>
+                        )}
+                      </td>
+                      <td className="border border-[#CBD5E1] p-2 text-center font-semibold text-slate-700">
+                        {salary.morabata > 0 ? `${salary.morabata.toLocaleString()} ريال` : '-'}
+                      </td>
+                      <td className="border border-[#CBD5E1] p-2 text-center font-black text-primary bg-primary/[0.03]">
+                        {salary.totalSalary.toLocaleString()} ريال
+                      </td>
+                      <td className="border border-[#CBD5E1] p-2 text-center font-bold">
+                        <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-black tracking-wide ${
+                          salary.status === 'paid' 
+                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' 
+                            : 'bg-amber-100 text-amber-800 border border-amber-300'
+                        }`}>
+                          {salary.status === 'paid' ? 'تم الصرف' : 'قيد الانتظار'}
+                        </span>
+                      </td>
+                      <td className="border border-[#CBD5E1] p-2 text-right text-[10px] text-slate-600">
+                        {[salary.notes, 'على الموقع الحالي'].filter(Boolean).join(' · ')}
+                      </td>
+                    </tr>
+                  </React.Fragment>
+                );
+              }
+
               return (
                 <tr key={salary.id || salary.workerId} className={index % 2 === 0 ? 'bg-white hover:bg-slate-50' : 'bg-slate-50/50 hover:bg-slate-50'}>
                   <td className="border border-[#CBD5E1] p-2 text-center text-slate-500 font-mono font-bold">
@@ -222,7 +321,7 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, buses, workers, s
                     {salary.nationality || '-'}
                   </td>
                   <td className="border border-[#CBD5E1] p-2 text-[#475569] font-semibold">
-                    {salary.workLocation || '-'}
+                    {normalizeBusLocation(salary.workLocation) || '-'}
                   </td>
                   <td className="border border-[#CBD5E1] p-2 text-center font-semibold text-slate-700">
                     {salary.baseSalary.toLocaleString()} ريال
@@ -256,7 +355,7 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, buses, workers, s
                       {salary.status === 'paid' ? 'تم الصرف' : 'قيد الانتظار'}
                     </span>
                   </td>
-                  <td className="border border-[#CBD5E1] p-2 text-right text-[10px] text-slate-500 max-w-[120px] truncate" title={salary.notes}>
+                  <td className="border border-[#CBD5E1] p-2 text-right text-[10px] text-slate-600 whitespace-normal break-words max-w-[140px]">
                     {salary.notes || '-'}
                   </td>
                 </tr>
@@ -266,7 +365,7 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, buses, workers, s
             {/* Totals Row */}
             <tr className="bg-slate-100/90 font-bold border-t-2 border-slate-300 text-slate-800">
               <td colSpan={5} className="border border-[#CBD5E1] p-2.5 text-right font-black text-slate-700 bg-slate-100">
-                إجمالي الكشف المالي ({salaries.length} موظف مستحق)
+                إجمالي الكشف المالي ({salaries.length} موظف)
               </td>
               <td className="border border-[#CBD5E1] p-2.5 text-center font-black text-slate-800 bg-slate-100">
                 {totalBase.toLocaleString()} ريال

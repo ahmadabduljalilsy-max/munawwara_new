@@ -26,9 +26,10 @@ import { AdministrativeReports } from './components/AdministrativeReports';
 import { ToastProvider, useToast } from './components/ToastContext';
 import { AnimatePresence, motion } from 'motion/react';
 import { db, auth, testConnection } from './lib/firebase';
-import { collection, onSnapshot, query, addDoc, updateDoc, deleteDoc, setDoc, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { collection, onSnapshot, query, addDoc, updateDoc, deleteDoc, setDoc, doc, serverTimestamp, writeBatch, runTransaction } from 'firebase/firestore';
 import { handleFirestoreError, OperationType } from './lib/firestoreUtils';
-import { parseExcel, parseWorkersExcel, exportToExcel, exportWorkersToExcel, exportSalariesToExcel, exportCompanyDriversToExcel, parseCompanyDriversExcel } from './lib/excelService';
+import { appendArchivedWorkDedup, buildArchivedWorkFromWorker, normalizeIsoDateString, validateWorkerTransfer } from './lib/salaryCalculator';
+import { parseExcel, parseWorkersExcel, exportToExcel, exportWorkersToExcel, exportSalariesToExcel, SalaryExportOptions, exportCompanyDriversToExcel, parseCompanyDriversExcel } from './lib/excelService';
 import { getGoogleSheetSettings, syncResponseToGoogleSheet } from './lib/googleSheetService';
 import { generatePdf } from './lib/pdfService';
 import {
@@ -42,7 +43,7 @@ import {
   normalizeReminderDays,
   isDriverVisaNeedingAttention
 } from './lib/driverUtils';
-import type { Bus, Worker, SalaryRecord, CompanyDriver, DriverStatus, DriverResponse } from './types';
+import type { Bus, Worker, SalaryRecord, CompanyDriver, DriverStatus, DriverResponse, BulkSalaryStatusTarget, BulkSalaryStatusUndoTarget } from './types';
 
 function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: () => void }) {
   const { user, profile, loading: authLoading } = useAuth();
@@ -65,12 +66,14 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
   const [editingBus, setEditingBus] = useState<Bus|null>(null);
   const [isWorkerFormOpen, setIsWorkerFormOpen] = useState(false);
   const [editingWorker, setEditingWorker] = useState<Worker|null>(null);
+  const [workerFormInitialTab, setWorkerFormInitialTab] = useState<'basic' | 'work' | 'bus' | 'archive' | undefined>(undefined);
+  const [workerFormEditHistoryId, setWorkerFormEditHistoryId] = useState<string | null>(null);
   const [isCompanyDriverFormOpen, setIsCompanyDriverFormOpen] = useState(false);
   const [editingCompanyDriver, setEditingCompanyDriver] = useState<CompanyDriver|null>(null);
   const [focusDriverVisaOnOpen, setFocusDriverVisaOnOpen] = useState(false);
   const [driversVisaFilterActive, setDriversVisaFilterActive] = useState(false);
   const [visaReminderDays, setVisaReminderDays] = useState<number>(DEFAULT_EXIT_REENTRY_REMINDER_DAYS);
-  const [reportConfig, setReportConfig] = useState<{title: string, buses?: Bus[], workers?: Worker[], salaries?: SalaryRecord[], stats: any}|null>(null);
+  const [reportConfig, setReportConfig] = useState<{title: string, subtitle?: string, buses?: Bus[], workers?: Worker[], salaries?: SalaryRecord[], stats: any}|null>(null);
   const [isAnnouncementModalOpen, setIsAnnouncementModalOpen] = useState(false);
   const [selectedLocationForView, setSelectedLocationForView] = useState<string | null>(null);
 
@@ -397,21 +400,56 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
   const handleSaveWorker = async (
     data: Omit<Worker, 'id'>,
     targetWorkerId?: string,
-    busReassignment?: { replacedBusLocation?: string }
+    busReassignment?: { replacedBusLocation?: string; transferMode?: 'transfer' | 'correction' }
   ) => {
     try {
       const cleaned = cleanData(data);
-      const batch = writeBatch(db);
-      
       const activeWorkerId = targetWorkerId || editingWorker?.id;
       const targetWorkerRecord = activeWorkerId ? workers.find(w => w.id === activeWorkerId) || editingWorker : editingWorker;
 
+      // Enforce no duplicate worker based on iqamaNumber or nationalId
+      const cleanIqama = cleaned.iqamaNumber ? String(cleaned.iqamaNumber).trim() : '';
+      const cleanNationalId = cleaned.nationalId ? String(cleaned.nationalId).trim() : '';
+
+      if (cleanIqama) {
+        const existingIqamaWorker = workers.find(w => 
+          w.id !== (activeWorkerId || '') && 
+          ((w.iqamaNumber && String(w.iqamaNumber).trim() === cleanIqama) || (w.nationalId && String(w.nationalId).trim() === cleanIqama))
+        );
+        if (existingIqamaWorker) {
+          showToast({ message: `خطأ: رقم الإقامة (${cleanIqama}) مسجل بالفعل للعامل "${existingIqamaWorker.name}" (رقم العامل: ${existingIqamaWorker.workerNumber}). لا يمكن إضافة العامل مرتين.`, variant: 'error' });
+          return;
+        }
+      }
+
+      if (cleanNationalId) {
+        const existingNationalWorker = workers.find(w => 
+          w.id !== (activeWorkerId || '') && 
+          ((w.iqamaNumber && String(w.iqamaNumber).trim() === cleanNationalId) || (w.nationalId && String(w.nationalId).trim() === cleanNationalId))
+        );
+        if (existingNationalWorker) {
+          showToast({ message: `خطأ: رقم الهوية (${cleanNationalId}) مسجل بالفعل للعامل "${existingNationalWorker.name}" (رقم العامل: ${existingNationalWorker.workerNumber}). لا يمكن إضافة العامل مرتين.`, variant: 'error' });
+          return;
+        }
+      }
+
+      if (activeWorkerId) {
+        const duplicate = workers.find(w => w.workerNumber === cleaned.workerNumber && w.id !== activeWorkerId);
+        if (duplicate) {
+          showToast({ message: `خطأ: رقم العامل ${cleaned.workerNumber} مكرر ومسجل بالفعل لعامل آخر باسم (${duplicate.name})`, variant: 'error' });
+          return;
+        }
+      }
+
+      // Build bus & driver sync mutations
       const oldBusId = targetWorkerRecord?.assignedBusId;
       const newBusId = cleaned.assignedBusId;
       const oldBusOp = (targetWorkerRecord?.assignedBusOperationalNumber || '').trim();
       const oldBus = oldBusId
         ? buses.find(b => b.id === oldBusId)
         : (oldBusOp ? buses.find(b => b.operationalNumber.trim() === oldBusOp) : undefined);
+
+      const pendingUpdates: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, any> }> = [];
 
       // 1. Handle old bus unlinking -> move replaced bus to user-selected location and log movement
       if (oldBus && oldBus.id !== newBusId) {
@@ -437,29 +475,33 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
           }
         }
 
-        batch.update(doc(db, 'buses', oldBus.id), {
-          location: destinationLocation,
-          notes: oldBusNotes,
-          updatedAt: serverTimestamp()
+        pendingUpdates.push({
+          ref: doc(db, 'buses', oldBus.id),
+          payload: {
+            location: destinationLocation,
+            notes: oldBusNotes,
+            updatedAt: serverTimestamp()
+          }
         });
       }
 
       // 2. Handle new bus linking and sync location
       if (newBusId) {
-        // First, unassign other workers from this bus
         const otherWorkersWithSameBus = workers.filter(w => 
           w.assignedBusId === newBusId && w.id !== (activeWorkerId || '')
         );
 
         for (const other of otherWorkersWithSameBus) {
-          batch.update(doc(db, 'workers', other.id), {
-            assignedBusId: '',
-            assignedBusOperationalNumber: '',
-            updatedAt: serverTimestamp()
+          pendingUpdates.push({
+            ref: doc(db, 'workers', other.id),
+            payload: {
+              assignedBusId: '',
+              assignedBusOperationalNumber: '',
+              updatedAt: serverTimestamp()
+            }
           });
         }
 
-        // Update the new bus's location to match worker's workplace/client
         const newBus = buses.find(b => b.id === newBusId);
         if (newBus) {
           const newLocation = `${cleaned.clientName}${cleaned.clientName && cleaned.workplace ? ' / ' : ''}${cleaned.workplace}` || 'في الشركة';
@@ -485,93 +527,27 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
               finalNotes = `${finalNotes}\n${logEntry}`;
             }
 
-            batch.update(doc(db, 'buses', newBusId), {
-              location: newLocation,
-              notes: finalNotes,
-              updatedAt: serverTimestamp()
+            pendingUpdates.push({
+              ref: doc(db, 'buses', newBusId),
+              payload: {
+                location: newLocation,
+                notes: finalNotes,
+                updatedAt: serverTimestamp()
+              }
             });
           }
         }
       }
 
-      // Enforce no duplicate worker based on iqamaNumber or nationalId
-      const cleanIqama = cleaned.iqamaNumber ? String(cleaned.iqamaNumber).trim() : '';
-      const cleanNationalId = cleaned.nationalId ? String(cleaned.nationalId).trim() : '';
-
-      if (cleanIqama) {
-        const existingIqamaWorker = workers.find(w => 
-          w.id !== (activeWorkerId || '') && 
-          ((w.iqamaNumber && String(w.iqamaNumber).trim() === cleanIqama) || (w.nationalId && String(w.nationalId).trim() === cleanIqama))
-        );
-        if (existingIqamaWorker) {
-          alert(`خطأ: رقم الإقامة (${cleanIqama}) مسجل بالفعل للعامل "${existingIqamaWorker.name}" (رقم العامل: ${existingIqamaWorker.workerNumber}). لا يمكن إضافة العامل مرتين.`);
-          return;
-        }
-      }
-
-      if (cleanNationalId) {
-        const existingNationalWorker = workers.find(w => 
-          w.id !== (activeWorkerId || '') && 
-          ((w.iqamaNumber && String(w.iqamaNumber).trim() === cleanNationalId) || (w.nationalId && String(w.nationalId).trim() === cleanNationalId))
-        );
-        if (existingNationalWorker) {
-          alert(`خطأ: رقم الهوية (${cleanNationalId}) مسجل بالفعل للعامل "${existingNationalWorker.name}" (رقم العامل: ${existingNationalWorker.workerNumber}). لا يمكن إضافة العامل مرتين.`);
-          return;
-        }
-      }
-
-      // 3. Save or Update the worker
-      if (activeWorkerId) {
-        // Enforce no duplicates for workerNumber
-        const duplicate = workers.find(w => w.workerNumber === cleaned.workerNumber && w.id !== activeWorkerId);
-        if (duplicate) {
-          alert(`خطأ: رقم العامل ${cleaned.workerNumber} مكرر ومسجل بالفعل لعامل آخر باسم (${duplicate.name})`);
-          return;
-        }
-
-        batch.update(doc(db, 'workers', activeWorkerId), {
-          ...cleaned,
-          updatedAt: serverTimestamp()
-        });
-
-        // If the worker number changed, update all corresponding salary records
-        if (targetWorkerRecord && targetWorkerRecord.workerNumber !== cleaned.workerNumber) {
-          const assocSalaries = salaries.filter(s => s.workerId === activeWorkerId);
-          assocSalaries.forEach(salary => {
-            batch.update(doc(db, 'salaries', salary.id), {
-              workerNumber: cleaned.workerNumber,
-              updatedAt: serverTimestamp()
-            });
-          });
-        }
-      } else {
-        // Find the absolute next sequential available number
-        const numbers = workers
-          .map(w => parseInt(w.workerNumber, 10))
-          .filter(num => !isNaN(num) && isFinite(num));
-        const max = numbers.length > 0 ? Math.max(...numbers) : 0;
-        const nextNum = (max + 1).toString();
-
-        const newDocRef = doc(collection(db, 'workers'));
-        batch.set(newDocRef, {
-          ...cleaned,
-          workerNumber: nextNum, // Guaranteed sequential and unique
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          createdBy: user.uid
-        });
-      }
-
-      // 4. التحديث اللحظي بين الرقابة والمتابعة وأسطول السائقين:
-      // عند إضافة أو تعديل سائق في الرقابة والمتابعة يتم تحديث تصنيفه ومكان عمله في أسطول السائقين فورياً
+      // 3. Company drivers sync
       const today = new Date().toISOString().split('T')[0];
-      const isEnded = Boolean(cleaned.endDate && String(cleaned.endDate).trim() && String(cleaned.endDate) < today);
+      const finalEndDate = busReassignment?.transferMode === 'transfer' ? '' : cleaned.endDate;
+      const isEnded = Boolean(finalEndDate && String(finalEndDate).trim() && String(finalEndDate) < today);
 
       let targetClass: string;
       let targetWorkplace: string;
 
       if (isEnded) {
-        // قاعدة العمل الأساسية: عندما ينتهي عمل السائق بالرقابة والمتابعة يصنف تلقائياً عمرة
         targetClass = 'عمرة';
         targetWorkplace = 'عمرة';
       } else {
@@ -605,10 +581,102 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
           driverUpdates.busNumber = workerBus;
         }
 
-        batch.update(doc(db, 'company_drivers', matchedDriver.id), driverUpdates);
+        pendingUpdates.push({
+          ref: doc(db, 'company_drivers', matchedDriver.id),
+          payload: driverUpdates
+        });
       });
 
-      await batch.commit();
+      // 4. Execute atomically via Firestore transaction (for updates/transfers) or writeBatch (for new worker)
+      if (activeWorkerId) {
+        await runTransaction(db, async (transaction) => {
+          const workerRef = doc(db, 'workers', activeWorkerId);
+          const workerSnap = await transaction.get(workerRef);
+          if (!workerSnap.exists()) {
+            throw new Error('لم يتم العثور على سجل العامل المطلوب تحديثه.');
+          }
+
+          const liveWorker = { id: workerSnap.id, ...(workerSnap.data() as Omit<Worker, 'id'>) } as Worker;
+          let workerPayload = { ...cleaned };
+
+          if (busReassignment?.transferMode === 'transfer') {
+            const nextStartIso = normalizeIsoDateString(workerPayload.startDate);
+            const alreadyTransferred =
+              normalizeIsoDateString(liveWorker.startDate) === nextStartIso &&
+              (liveWorker.workplace || '').trim() === (workerPayload.workplace || '').trim() &&
+              (liveWorker.clientName || '').trim() === (workerPayload.clientName || '').trim();
+
+            if (alreadyTransferred) {
+              // Prevent duplicate archive entry if save was triggered twice concurrently
+              workerPayload = {
+                ...workerPayload,
+                startDate: nextStartIso,
+                endDate: '',
+                workHistory: liveWorker.workHistory || []
+              };
+            } else {
+              const validation = validateWorkerTransfer(liveWorker.startDate, workerPayload.startDate);
+              if (!validation.valid) {
+                throw new Error(validation.error || 'تاريخ الانتقال غير صالح.');
+              }
+              const archivedEntry = buildArchivedWorkFromWorker(liveWorker, validation.newStartIso);
+              const baseHistory = Array.isArray(liveWorker.workHistory) ? liveWorker.workHistory : [];
+              workerPayload = {
+                ...workerPayload,
+                startDate: validation.newStartIso,
+                endDate: '',
+                workHistory: appendArchivedWorkDedup(baseHistory, archivedEntry)
+              };
+            }
+          }
+
+          const txUpdates = [...pendingUpdates];
+          if (liveWorker.workerNumber !== workerPayload.workerNumber) {
+            const assocSalaries = salaries.filter(s => s.workerId === activeWorkerId);
+            assocSalaries.forEach(salary => {
+              txUpdates.push({
+                ref: doc(db, 'salaries', salary.id),
+                payload: {
+                  workerNumber: workerPayload.workerNumber,
+                  updatedAt: serverTimestamp()
+                }
+              });
+            });
+          }
+
+          transaction.update(workerRef, {
+            ...cleanData(workerPayload),
+            updatedAt: serverTimestamp()
+          });
+
+          txUpdates.forEach(item => {
+            transaction.update(item.ref, item.payload);
+          });
+        });
+      } else {
+        const batch = writeBatch(db);
+        const numbers = workers
+          .map(w => parseInt(w.workerNumber, 10))
+          .filter(num => !isNaN(num) && isFinite(num));
+        const max = numbers.length > 0 ? Math.max(...numbers) : 0;
+        const nextNum = (max + 1).toString();
+
+        const newDocRef = doc(collection(db, 'workers'));
+        batch.set(newDocRef, {
+          ...cleaned,
+          workerNumber: nextNum,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: user.uid
+        });
+
+        pendingUpdates.forEach(item => {
+          batch.update(item.ref, item.payload);
+        });
+
+        await batch.commit();
+      }
+
       setIsWorkerFormOpen(false);
       setEditingWorker(null);
     } catch (error) {
@@ -616,27 +684,105 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
     }
   };
 
-  const handleSaveSalary = async (data: Omit<SalaryRecord, 'id'>) => {
+  const handleSaveSalary = async (data: Omit<SalaryRecord, 'id'>): Promise<string> => {
     try {
-      await addDoc(collection(db, 'salaries'), {
-        ...data,
+      const docRef = await addDoc(collection(db, 'salaries'), {
+        ...cleanData(data),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         createdBy: user?.uid
       });
+      return docRef.id;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'salaries');
+      throw error;
     }
   };
 
   const handleUpdateSalary = async (id: string, updates: Partial<SalaryRecord>) => {
     try {
       await updateDoc(doc(db, 'salaries', id), {
-        ...updates,
+        ...cleanData(updates),
         updatedAt: serverTimestamp()
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `salaries/${id}`);
+      throw error;
+    }
+  };
+
+  const handleDeleteSalary = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'salaries', id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `salaries/${id}`);
+      throw error;
+    }
+  };
+
+  const handleBulkSalaryStatus = async (
+    targets: BulkSalaryStatusTarget[],
+    nextStatus: 'paid' | 'pending'
+  ): Promise<BulkSalaryStatusUndoTarget[]> => {
+    if (targets.length === 0) return [];
+    const batch = writeBatch(db);
+    const undoTargets: BulkSalaryStatusUndoTarget[] = [];
+
+    targets.forEach((target) => {
+      if (target.existingId) {
+        batch.update(doc(db, 'salaries', target.existingId), {
+          status: nextStatus,
+          updatedAt: serverTimestamp()
+        });
+        undoTargets.push({
+          id: target.existingId,
+          existed: true,
+          previousStatus: target.previousStatus || 'pending'
+        });
+      } else if (target.createPayload) {
+        const newRef = doc(collection(db, 'salaries'));
+        batch.set(newRef, {
+          ...cleanData(target.createPayload),
+          status: nextStatus,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: user?.uid
+        });
+        undoTargets.push({
+          id: newRef.id,
+          existed: false
+        });
+      }
+    });
+
+    try {
+      await batch.commit();
+      return undoTargets;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'salaries');
+      throw error;
+    }
+  };
+
+  const handleUndoBulkSalaryStatus = async (undoTargets: BulkSalaryStatusUndoTarget[]) => {
+    if (undoTargets.length === 0) return;
+    const batch = writeBatch(db);
+    undoTargets.forEach((item) => {
+      const ref = doc(db, 'salaries', item.id);
+      if (item.existed) {
+        batch.update(ref, {
+          status: item.previousStatus || 'pending',
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        batch.delete(ref);
+      }
+    });
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'salaries');
+      throw error;
     }
   };
 
@@ -1533,15 +1679,16 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
     }, 500);
   };
 
-  const handleGenerateSalaryPdf = async (config: { title: string; salaries: SalaryRecord[]; stats: any }) => {
+  const handleGenerateSalaryPdf = async (config: { title: string; subtitle?: string; fileName?: string; salaries: SalaryRecord[]; stats: any }) => {
     setReportConfig({
       title: config.title,
+      subtitle: config.subtitle,
       salaries: config.salaries,
       stats: config.stats
     });
 
     setTimeout(async () => {
-      await generatePdf('pdf-report', `${config.title}.pdf`);
+      await generatePdf('pdf-report', config.fileName || `${config.title}.pdf`);
     }, 500);
   };
 
@@ -1619,8 +1766,17 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
               isAdmin={isSuperAdmin}
               onSaveSalary={handleSaveSalary}
               onUpdateSalary={handleUpdateSalary}
-              onExportExcel={(data) => exportSalariesToExcel(data)}
+              onDeleteSalary={handleDeleteSalary}
+              onBulkSalaryStatus={handleBulkSalaryStatus}
+              onUndoBulkSalaryStatus={handleUndoBulkSalaryStatus}
+              onExportExcel={(data, options?: SalaryExportOptions) => exportSalariesToExcel(data, options)}
               onGeneratePDF={handleGenerateSalaryPdf}
+              onEditWorkerArchive={(targetWorker, historyId) => {
+                setEditingWorker(targetWorker);
+                setWorkerFormInitialTab('archive');
+                setWorkerFormEditHistoryId(historyId || null);
+                setIsWorkerFormOpen(true);
+              }}
             />
           )}
           {activeTab === 'admin' && isSuperAdmin && <AdminPanel />}
@@ -1697,8 +1853,16 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
           allWorkers={workers}
           buses={buses}
           companyDrivers={companyDrivers}
+          salaries={salaries}
+          initialTab={workerFormInitialTab}
+          initialEditHistoryId={workerFormEditHistoryId}
           onSave={handleSaveWorker}
-          onClose={() => { setIsWorkerFormOpen(false); setEditingWorker(null); }}
+          onClose={() => {
+            setIsWorkerFormOpen(false);
+            setEditingWorker(null);
+            setWorkerFormInitialTab(undefined);
+            setWorkerFormEditHistoryId(null);
+          }}
         />
       )}
 
@@ -1734,6 +1898,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
         {reportConfig && (
           <ReportTemplate 
             title={reportConfig.title} 
+            subtitle={reportConfig.subtitle}
             buses={reportConfig.buses} 
             workers={reportConfig.workers}
             salaries={reportConfig.salaries}

@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { Bus, Worker, DriverResponse, CompanyDriver } from '../types';
+import { Bus, Worker, DriverResponse, CompanyDriver, SalaryRecord, SalarySegment } from '../types';
 import { getDriverClassification, isDriverActiveInMonitoring } from './driverUtils';
 import {
   normalizeBusLocation,
@@ -704,27 +704,306 @@ export const exportWorkersToExcel = (data: Worker[]) => {
   XLSX.writeFile(workbook, `عمال_درة_المنورة_${new Date().toLocaleDateString('ar-SA')}.xlsx`);
 };
 
-export const exportSalariesToExcel = (data: any[]) => {
-  const worksheet = XLSX.utils.json_to_sheet(data.map(s => ({
-    'الشهر': s.month,
-    'الرقم الوظيفي': s.workerNumber,
-    'اسم العامل / السائق': s.workerName,
-    'رقم الإقامة / رقم الحدود': s.iqamaNumber || s.borderNumber || s.nationalId || '',
-    'الجنسية': s.nationality || '',
-    'موقع العمل': normalizeBusLocation(s.workLocation),
-    'الراتب الأساسي الشهري': s.baseSalary,
-    'أيام العمل الفعلية (من 30)': s.workingDays !== undefined ? s.workingDays : 30,
-    'الراتب الأساسي المستحق': s.earnedBaseSalary !== undefined ? s.earnedBaseSalary : s.baseSalary,
-    'ساعات العمل الإضافي': s.extraHours,
-    'قيمة العمل الإضافي': s.extraHoursValue,
-    'بدل المرابطة': s.morabata,
-    'إجمالي المستحق (المجموع)': s.totalSalary,
-    'الحالة': s.status === 'paid' ? 'تم الصرف' : 'قيد الانتظار',
-    'ملاحظات': s.notes
-  })));
+export const getSalarySegmentDisplayBounds = (
+  seg: SalarySegment,
+  month: string
+): { from: string; to: string } => {
+  const [yStr, mStr] = (month || '').split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const lastCalendarDay = y && m ? new Date(y, m, 0).getDate() : 30;
+  const monthStart = month ? `${month}-01` : seg.startDate || '';
+  const monthEnd = month ? `${month}-${String(lastCalendarDay).padStart(2, '0')}` : seg.endDate || '';
+
+  const from = seg.startDate && month && seg.startDate.slice(0, 7) === month ? seg.startDate : (monthStart || seg.startDate || '-');
+  const to = seg.endDate && month && seg.endDate.slice(0, 7) === month ? seg.endDate : (monthEnd || seg.endDate || '-');
+  return { from, to };
+};
+
+export type SalaryExportScope = 'all' | 'filtered';
+
+export interface SalaryExportOptions {
+  scope?: SalaryExportScope;
+  month?: string;
+  filtersLabel?: string;
+  exportedAt?: Date;
+}
+
+const ZERO_BASE_NOTE = 'أساسي غير مسجل';
+
+const mergeSalaryExportNotes = (
+  baseNotes: string | undefined,
+  baseSalary: number,
+  extraNotes: string[] = []
+): string => {
+  const parts: string[] = [];
+  const pushUnique = (val: string | undefined) => {
+    const trimmed = (val || '').trim();
+    if (!trimmed) return;
+    if (!parts.includes(trimmed)) parts.push(trimmed);
+  };
+
+  if (baseNotes) {
+    baseNotes.split('|').forEach((segment) => pushUnique(segment));
+  }
+  if (!(Number(baseSalary) > 0)) {
+    pushUnique(ZERO_BASE_NOTE);
+  }
+  extraNotes.forEach((n) => pushUnique(n));
+  return parts.join(' | ');
+};
+
+export interface SalaryExportRow {
+  'الشهر': string;
+  'نوع السطر': string;
+  'الرقم الوظيفي': string;
+  'اسم العامل / السائق': string;
+  'رقم الإقامة / رقم الحدود': string;
+  'الجنسية': string;
+  'موقع العمل': string;
+  'من': string;
+  'إلى': string;
+  'الراتب الأساسي الشهري': number | string;
+  'أيام العمل الفعلية (من 30)': number | string;
+  'الراتب الأساسي المستحق': number | string;
+  'ساعات العمل الإضافي': number | string;
+  'قيمة العمل الإضافي': number | string;
+  'بدل المرابطة': number | string;
+  'إجمالي المستحق (المجموع)': number | string;
+  'الحالة': string;
+  'ملاحظات': string;
+}
+
+export const SALARY_EXPORT_HEADERS: Array<keyof SalaryExportRow> = [
+  'الشهر',
+  'نوع السطر',
+  'الرقم الوظيفي',
+  'اسم العامل / السائق',
+  'رقم الإقامة / رقم الحدود',
+  'الجنسية',
+  'موقع العمل',
+  'من',
+  'إلى',
+  'الراتب الأساسي الشهري',
+  'أيام العمل الفعلية (من 30)',
+  'الراتب الأساسي المستحق',
+  'ساعات العمل الإضافي',
+  'قيمة العمل الإضافي',
+  'بدل المرابطة',
+  'إجمالي المستحق (المجموع)',
+  'الحالة',
+  'ملاحظات'
+];
+
+export const buildSalaryExportRows = (data: SalaryRecord[]): SalaryExportRow[] => {
+  const rows: SalaryExportRow[] = [];
+
+  data.forEach((s) => {
+    const identity = s.iqamaNumber || s.borderNumber || s.nationalId || '';
+    const nationality = s.nationality || '';
+    const visibleSegments = (s.segments || []).filter((seg) => Number(seg.days) > 0);
+
+    if (visibleSegments.length > 1) {
+      let firstFrom = '-';
+      let lastTo = '-';
+
+      visibleSegments.forEach((seg, idx) => {
+        const bounds = getSalarySegmentDisplayBounds(seg, s.month);
+        if (idx === 0) firstFrom = bounds.from;
+        if (idx === visibleSegments.length - 1) lastTo = bounds.to;
+
+        rows.push({
+          'الشهر': s.month,
+          'نوع السطر': `فترة (${idx + 1}/${visibleSegments.length})`,
+          'الرقم الوظيفي': s.workerNumber,
+          'اسم العامل / السائق': s.workerName,
+          'رقم الإقامة / رقم الحدود': identity,
+          'الجنسية': nationality,
+          'موقع العمل': normalizeBusLocation(seg.workplace || s.workLocation),
+          'من': bounds.from,
+          'إلى': bounds.to,
+          'الراتب الأساسي الشهري': seg.basicSalary,
+          'أيام العمل الفعلية (من 30)': seg.days,
+          'الراتب الأساسي المستحق': seg.earnedBase,
+          'ساعات العمل الإضافي': '',
+          'قيمة العمل الإضافي': '',
+          'بدل المرابطة': '',
+          'إجمالي المستحق (المجموع)': '',
+          'الحالة': '',
+          'ملاحظات': mergeSalaryExportNotes(
+            undefined,
+            seg.basicSalary,
+            seg.basicSource === 'assumed' ? ['راتب مفترض'] : []
+          )
+        });
+      });
+
+      rows.push({
+        'الشهر': s.month,
+        'نوع السطر': 'إجمالي العامل',
+        'الرقم الوظيفي': s.workerNumber,
+        'اسم العامل / السائق': `${s.workerName} (إجمالي العامل)`,
+        'رقم الإقامة / رقم الحدود': identity,
+        'الجنسية': nationality,
+        'موقع العمل': normalizeBusLocation(s.workLocation),
+        'من': firstFrom,
+        'إلى': lastTo,
+        'الراتب الأساسي الشهري': s.baseSalary,
+        'أيام العمل الفعلية (من 30)': s.workingDays !== undefined ? s.workingDays : 30,
+        'الراتب الأساسي المستحق': s.earnedBaseSalary !== undefined ? s.earnedBaseSalary : s.baseSalary,
+        'ساعات العمل الإضافي': s.extraHours,
+        'قيمة العمل الإضافي': s.extraHoursValue,
+        'بدل المرابطة': s.morabata,
+        'إجمالي المستحق (المجموع)': s.totalSalary,
+        'الحالة': s.status === 'paid' ? 'تم الصرف' : 'قيد الانتظار',
+        'ملاحظات': mergeSalaryExportNotes(s.notes, s.baseSalary, ['الإضافي والمرابطة على الموقع الحالي'])
+      });
+      return;
+    }
+
+    const singleBounds = visibleSegments.length === 1
+      ? getSalarySegmentDisplayBounds(visibleSegments[0], s.month)
+      : null;
+
+    rows.push({
+      'الشهر': s.month,
+      'نوع السطر': 'عادي',
+      'الرقم الوظيفي': s.workerNumber,
+      'اسم العامل / السائق': s.workerName,
+      'رقم الإقامة / رقم الحدود': identity,
+      'الجنسية': nationality,
+      'موقع العمل': normalizeBusLocation(s.workLocation),
+      'من': singleBounds ? singleBounds.from : '-',
+      'إلى': singleBounds ? singleBounds.to : '-',
+      'الراتب الأساسي الشهري': s.baseSalary,
+      'أيام العمل الفعلية (من 30)': s.workingDays !== undefined ? s.workingDays : 30,
+      'الراتب الأساسي المستحق': s.earnedBaseSalary !== undefined ? s.earnedBaseSalary : s.baseSalary,
+      'ساعات العمل الإضافي': s.extraHours,
+      'قيمة العمل الإضافي': s.extraHoursValue,
+      'بدل المرابطة': s.morabata,
+      'إجمالي المستحق (المجموع)': s.totalSalary,
+      'الحالة': s.status === 'paid' ? 'تم الصرف' : 'قيد الانتظار',
+      'ملاحظات': mergeSalaryExportNotes(s.notes, s.baseSalary)
+    });
+  });
+
+  if (data.length > 0) {
+    const totalEarnedBase = data.reduce((sum, s) => sum + (s.earnedBaseSalary ?? s.baseSalary ?? 0), 0);
+    const totalExtraHours = data.reduce((sum, s) => sum + (s.extraHours || 0), 0);
+    const totalExtraValue = data.reduce((sum, s) => sum + (s.extraHoursValue || 0), 0);
+    const totalMorabata = data.reduce((sum, s) => sum + (s.morabata || 0), 0);
+    const grandTotal = data.reduce((sum, s) => sum + (s.totalSalary || 0), 0);
+
+    rows.push({
+      'الشهر': data[0]?.month || '',
+      'نوع السطر': 'الإجمالي العام',
+      'الرقم الوظيفي': '-',
+      'اسم العامل / السائق': `الإجمالي العام (${data.length} عامل)`,
+      'رقم الإقامة / رقم الحدود': '',
+      'الجنسية': '',
+      'موقع العمل': '',
+      'من': '',
+      'إلى': '',
+      'الراتب الأساسي الشهري': '',
+      'أيام العمل الفعلية (من 30)': '',
+      'الراتب الأساسي المستحق': totalEarnedBase,
+      'ساعات العمل الإضافي': totalExtraHours,
+      'قيمة العمل الإضافي': totalExtraValue,
+      'بدل المرابطة': totalMorabata,
+      'إجمالي المستحق (المجموع)': grandTotal,
+      'الحالة': '',
+      'ملاحظات': ''
+    });
+  }
+
+  return rows;
+};
+
+const pad2 = (n: number): string => String(n).padStart(2, '0');
+
+export const formatExportDateForFile = (date: Date = new Date()): string => {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+};
+
+export const formatExportDateTimeForTitle = (date: Date = new Date()): string => {
+  return `${formatExportDateForFile(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+};
+
+export const buildSalaryExportFileName = (
+  month: string,
+  scope: SalaryExportScope = 'filtered',
+  exportedAt: Date = new Date()
+): string => {
+  const safeMonth = (month || 'غير-محدد').replace(/[\\/?*:[\]\s]+/g, '-');
+  const scopeLabel = scope === 'all' ? 'الكل' : 'المعروض';
+  const dateStr = formatExportDateForFile(exportedAt);
+  return `كشف_الرواتب_${safeMonth}_${scopeLabel}_${dateStr}.xlsx`;
+};
+
+export const buildSalaryExportTitleLine = (
+  data: SalaryRecord[],
+  options?: SalaryExportOptions
+): string => {
+  const month = options?.month || data[0]?.month || 'غير محدد';
+  const scope: SalaryExportScope = options?.scope || 'filtered';
+  const filtersText = scope === 'all' ? 'بلا فلاتر' : (options?.filtersLabel?.trim() || 'بلا فلاتر');
+  const zeroBaseCount = data.filter((s) => !(Number(s.baseSalary) > 0)).length;
+  const exportedAtStr = formatExportDateTimeForTitle(options?.exportedAt);
+  const scopeText = scope === 'all' ? 'كل عمال الشهر' : 'المعروض حسب الفلاتر';
+
+  return `كشف الرواتب (${scopeText}) | الشهر: ${month} | تاريخ ووقت التصدير: ${exportedAtStr} | عدد العمال: ${data.length} | الفلاتر: ${filtersText} | عمال بأساسي 0: ${zeroBaseCount}`;
+};
+
+export const buildSalaryWorksheetAndMetadata = (
+  data: SalaryRecord[],
+  options?: SalaryExportOptions
+): {
+  worksheet: XLSX.WorkSheet;
+  titleLine: string;
+  fileName: string;
+  rows: SalaryExportRow[];
+} => {
+  const exportedAt = options?.exportedAt || new Date();
+  const scope: SalaryExportScope = options?.scope || 'filtered';
+  const month = options?.month || data[0]?.month || '';
+  const rows = buildSalaryExportRows(data);
+  const titleLine = buildSalaryExportTitleLine(data, { ...options, scope, month, exportedAt });
+  const fileName = buildSalaryExportFileName(month, scope, exportedAt);
+
+  const worksheet = XLSX.utils.aoa_to_sheet([[titleLine]]);
+  if (rows.length > 0) {
+    XLSX.utils.sheet_add_json(worksheet, rows, {
+      origin: 'A2',
+      header: SALARY_EXPORT_HEADERS as string[]
+    });
+  } else {
+    XLSX.utils.sheet_add_aoa(worksheet, [SALARY_EXPORT_HEADERS as string[]], { origin: 'A2' });
+  }
+
+  worksheet['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: SALARY_EXPORT_HEADERS.length - 1 } }
+  ];
+  worksheet['!cols'] = SALARY_EXPORT_HEADERS.map((header) => {
+    let maxLen = header.length;
+    rows.forEach((r) => {
+      const val = r[header];
+      if (val !== undefined && val !== null) {
+        const len = String(val).length;
+        if (len > maxLen) maxLen = len;
+      }
+    });
+    return { wch: Math.min(Math.max(maxLen + 4, 14), 48) };
+  });
+  (worksheet as any)['!views'] = [{ rightToLeft: true }];
+
+  return { worksheet, titleLine, fileName, rows };
+};
+
+export const exportSalariesToExcel = (data: SalaryRecord[], options?: SalaryExportOptions) => {
+  const { worksheet, fileName } = buildSalaryWorksheetAndMetadata(data, options);
   const workbook = XLSX.utils.book_new();
   safeAddSheet(workbook, worksheet, 'الرواتب');
-  XLSX.writeFile(workbook, `كشف_الرواتب_${data[0]?.month || ''}_${new Date().toLocaleDateString('ar-SA')}.xlsx`);
+  XLSX.writeFile(workbook, fileName);
 };
 
 const formatExcelDate = (val: any) => {

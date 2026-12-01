@@ -21,6 +21,7 @@ export interface WorkerPreviousWork {
   workplace?: string; // موقع العمل
   startDate: string; // من تاريخ
   endDate: string; // حتى تاريخ
+  basicSalary?: number; // الراتب الأساسي للفترة المؤرشفة (اختياري)
   role?: string; // المسمى الوظيفي / طبيعة العمل (سائق، فني، مشرف...)
   notes?: string; // ملاحظات أو تقييم
 }
@@ -62,6 +63,33 @@ export interface Contract {
   updatedAt?: any;
 }
 
+export type SalarySegmentSource = 'current' | 'archive';
+export type SalarySegmentBasicSource = 'explicit' | 'current' | 'assumed';
+
+export interface SalarySegment {
+  source: SalarySegmentSource;
+  historyId: string | null;
+  workplace: string;
+  clientOrProject: string;
+  startDate: string;
+  endDate: string;
+  dayStart: number;
+  dayEnd: number;
+  days: number;
+  basicSalary: number;
+  basicSource: SalarySegmentBasicSource;
+  rawEarnedBase: number;
+  earnedBase: number;
+}
+
+export type SalarySegmentWarningType = 'overlap' | 'gap' | 'missing_date' | 'invalid_range';
+
+export interface SalarySegmentWarning {
+  type: SalarySegmentWarningType;
+  message: string;
+  days?: number;
+}
+
 export interface SalaryRecord {
   id: string;
   workerId: string;
@@ -81,9 +109,23 @@ export interface SalaryRecord {
   totalSalary: number;
   status: 'pending' | 'paid';
   workLocation?: string;
+  segments?: SalarySegment[]; // لقطة فترات العمل المحفوظة للشهر
   notes: string;
   createdAt?: any;
   updatedAt?: any;
+}
+
+export interface BulkSalaryStatusTarget {
+  workerId: string;
+  existingId?: string;
+  previousStatus?: 'pending' | 'paid';
+  createPayload?: Omit<SalaryRecord, 'id'>;
+}
+
+export interface BulkSalaryStatusUndoTarget {
+  id: string;
+  existed: boolean;
+  previousStatus?: 'pending' | 'paid';
 }
 
 export type UserRole = 

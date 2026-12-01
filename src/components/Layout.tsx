@@ -55,14 +55,14 @@ export const Layout: React.FC<{
 
   const todayFormatted = React.useMemo(() => {
     try {
-      return new Intl.DateTimeFormat('ar-SA', {
+      return new Intl.DateTimeFormat('ar-SA-u-nu-latn', {
         weekday: 'long',
         year: 'numeric',
         month: 'long',
         day: 'numeric'
       }).format(new Date());
     } catch (e) {
-      return new Date().toLocaleDateString('ar-SA');
+      return new Date().toLocaleDateString('ar-SA-u-nu-latn');
     }
   }, []);
 

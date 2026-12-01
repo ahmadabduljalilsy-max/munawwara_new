@@ -29,9 +29,17 @@ import {
   Loader2,
   Check
 } from 'lucide-react';
-import { Worker, Bus, WorkerPreviousWork, CompanyDriver } from '../types';
+import { Worker, Bus, WorkerPreviousWork, CompanyDriver, SalaryRecord } from '../types';
 import { isSchoolTransportLocation } from '../lib/driverUtils';
 import { normalizeBusLocation } from '../lib/locationUtils';
+import {
+  normalizeIsoDateString,
+  subtractOneDayIso,
+  toUtcDayNumber,
+  hasWorkSiteOrClientChanged,
+  prepareWorkerTransferSave,
+  checkPaidSalaryConflictForDate
+} from '../lib/salaryCalculator';
 import { useAuth } from '../lib/AuthContext';
 
 interface WorkerFormProps {
@@ -39,10 +47,13 @@ interface WorkerFormProps {
   allWorkers: Worker[];
   buses: Bus[];
   companyDrivers?: CompanyDriver[];
+  salaries?: SalaryRecord[];
+  initialTab?: WorkerFormTab;
+  initialEditHistoryId?: string | null;
   onSave: (
     workerData: Omit<Worker, 'id'>,
     targetWorkerId?: string,
-    busReassignment?: { replacedBusLocation?: string }
+    busReassignment?: { replacedBusLocation?: string; transferMode?: 'transfer' | 'correction' }
   ) => Promise<void> | void;
   onClose: () => void;
 }
@@ -177,13 +188,16 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
   allWorkers, 
   buses, 
   companyDrivers = [], 
+  salaries = [],
+  initialTab,
+  initialEditHistoryId,
   onSave, 
   onClose 
 }) => {
   const { profile } = useAuth();
   const canAccessSalaries = profile?.role === 'admin';
 
-  const [activeTab, setActiveTab] = useState<WorkerFormTab>('basic');
+  const [activeTab, setActiveTab] = useState<WorkerFormTab>(initialTab || 'basic');
   const [nationality, setNationality] = useState<string>('غير سعودي');
   const [formData, setFormData] = useState<Omit<Worker, 'id'>>({
     workerNumber: '',
@@ -207,9 +221,17 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
   });
 
   const initialSnapshotRef = useRef<string>('');
+  const submitLockRef = useRef(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [formSaveError, setFormSaveError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
+
+  const [showTransferModal, setShowTransferModal] = useState(false);
+  const [transferPendingSaveData, setTransferPendingSaveData] = useState<Omit<Worker, 'id'> | null>(null);
+  const [transferModalError, setTransferModalError] = useState<string | null>(null);
+  const [pendingIsReassignment, setPendingIsReassignment] = useState(false);
+  const [pendingTransferMode, setPendingTransferMode] = useState<'transfer' | 'correction' | undefined>(undefined);
 
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [pendingSaveData, setPendingSaveData] = useState<Omit<Worker, 'id'> | null>(null);
@@ -229,6 +251,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
 
   // Collapsible Work History section (collapsed by default)
   const [isArchiveOpen, setIsArchiveOpen] = useState(false);
+  const [isAdvancedArchiveOpen, setIsAdvancedArchiveOpen] = useState(false);
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const [historyFormError, setHistoryFormError] = useState<string | null>(null);
   const [confirmDeleteHistoryId, setConfirmDeleteHistoryId] = useState<string | null>(null);
@@ -236,11 +259,13 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
   // State for adding/editing a historical work record
   const [isAddingHistory, setIsAddingHistory] = useState(false);
   const [editingHistoryId, setEditingHistoryId] = useState<string | null>(null);
+  const [suggestedNewStartDate, setSuggestedNewStartDate] = useState<string>('');
   const [historyItem, setHistoryItem] = useState<Omit<WorkerPreviousWork, 'id'>>({
     clientOrProject: '',
     workplace: '',
     startDate: '',
     endDate: '',
+    basicSalary: undefined,
     role: '',
     notes: ''
   });
@@ -464,6 +489,31 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       setNationality(inferredNationality);
       setFormData(initialData);
       initialSnapshotRef.current = JSON.stringify({ ...initialData, nationality: inferredNationality });
+
+      if (initialTab) {
+        setActiveTab(initialTab);
+      }
+      if (initialTab === 'archive' || initialEditHistoryId) {
+        setActiveTab('archive');
+        setIsArchiveOpen(true);
+        if (initialEditHistoryId) {
+          const targetHist = (worker.workHistory || []).find(h => h.id === initialEditHistoryId);
+          if (targetHist) {
+            setHistoryItem({
+              clientOrProject: targetHist.clientOrProject,
+              workplace: targetHist.workplace || '',
+              startDate: normalizeDateToISO(targetHist.startDate || ''),
+              endDate: normalizeDateToISO(targetHist.endDate || ''),
+              basicSalary: targetHist.basicSalary,
+              role: targetHist.role || '',
+              notes: targetHist.notes || ''
+            });
+            setSuggestedNewStartDate('');
+            setEditingHistoryId(targetHist.id);
+            setIsAddingHistory(true);
+          }
+        }
+      }
     } else {
       const numbers = allWorkers
         .map(w => parseInt(w.workerNumber, 10))
@@ -495,7 +545,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       setFormData(initialData);
       initialSnapshotRef.current = JSON.stringify({ ...initialData, nationality: 'غير سعودي' });
     }
-  }, [worker, allWorkers]);
+  }, [worker, allWorkers, initialTab, initialEditHistoryId]);
 
   const isDirty = useMemo(() => {
     if (!initialSnapshotRef.current) return false;
@@ -529,6 +579,79 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
   }, [formData.iqamaNumber, formData.nationalId, allWorkers, worker, activeWorkerToUpdate]);
 
 
+  // Soft non-blocking validation warnings for archived period form
+  const historySoftWarnings = useMemo(() => {
+    if (!isAddingHistory) return [] as string[];
+    const warnings: string[] = [];
+    const startIso = normalizeIsoDateString(historyItem.startDate);
+    const endIso = normalizeIsoDateString(historyItem.endDate);
+
+    if (startIso && endIso && endIso < startIso) {
+      warnings.push(`تاريخ نهاية الفترة (${endIso}) يسبق تاريخ بدايتها (${startIso}).`);
+    }
+
+    const currStartNum = toUtcDayNumber(startIso);
+    const currEndNum = toUtcDayNumber(endIso);
+
+    if (currStartNum !== null) {
+      const otherPeriods: Array<{ label: string; startIso: string; endIso: string }> = (formData.workHistory || [])
+        .filter((item) => item.id !== editingHistoryId)
+        .map((item) => ({
+          label: item.workplace || item.clientOrProject || 'فترة مؤرشفة أخرى',
+          startIso: normalizeIsoDateString(item.startDate),
+          endIso: normalizeIsoDateString(item.endDate)
+        }));
+
+      const activeWorkStart = normalizeIsoDateString(formData.startDate);
+      const activeWorkEnd = normalizeIsoDateString(formData.endDate);
+      if (activeWorkStart) {
+        otherPeriods.push({
+          label: `العمل الحالي (${formData.workplace || formData.clientName || 'الحالي'})`,
+          startIso: activeWorkStart,
+          endIso: activeWorkEnd
+        });
+      }
+
+      otherPeriods.forEach((other) => {
+        if (!other.startIso) return;
+        const otherStartNum = toUtcDayNumber(other.startIso);
+        const otherEndNum = toUtcDayNumber(other.endIso);
+        if (otherStartNum === null) return;
+
+        // Overlap check (inclusive day ranges)
+        const endsBeforeOther = currEndNum !== null && currEndNum < otherStartNum;
+        const startsAfterOther = otherEndNum !== null && currStartNum > otherEndNum;
+        if (!endsBeforeOther && !startsAfterOther) {
+          warnings.push(`تداخل في التواريخ مع "${other.label}" (${other.startIso} ← ${other.endIso || 'مستمر'}).`);
+          return;
+        }
+
+        // Gap check (only when directly adjacent chronologically)
+        if (currEndNum !== null && currEndNum < otherStartNum) {
+          const gap = otherStartNum - currEndNum - 1;
+          if (gap > 0 && gap <= 60) {
+            warnings.push(`يوجد فراغ ${gap} أيام بين نهاية هذه الفترة وبداية "${other.label}".`);
+          }
+        } else if (otherEndNum !== null && otherEndNum < currStartNum) {
+          const gap = currStartNum - otherEndNum - 1;
+          if (gap > 0 && gap <= 60) {
+            warnings.push(`يوجد فراغ ${gap} أيام بين نهاية "${other.label}" وبداية هذه الفترة.`);
+          }
+        }
+      });
+    }
+
+    return warnings;
+  }, [isAddingHistory, historyItem.startDate, historyItem.endDate, formData.workHistory, formData.startDate, formData.endDate, formData.workplace, formData.clientName, editingHistoryId]);
+
+  const suggestedArchiveEndDate = useMemo(() => {
+    const newStartIso = normalizeIsoDateString(suggestedNewStartDate || formData.startDate);
+    const histStartIso = normalizeIsoDateString(historyItem.startDate);
+    if (!newStartIso || !histStartIso) return '';
+    if (newStartIso <= histStartIso) return '';
+    return subtractOneDayIso(newStartIso);
+  }, [suggestedNewStartDate, formData.startDate, historyItem.startDate]);
+
   // Handle adding or updating a work history item
   const handleSaveHistoryItem = (e: React.FormEvent) => {
     e.preventDefault();
@@ -538,18 +661,36 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
     }
     setHistoryFormError(null);
 
+    const parsedBasicSalary =
+      historyItem.basicSalary !== undefined &&
+      historyItem.basicSalary !== null &&
+      String(historyItem.basicSalary).trim() !== '' &&
+      !isNaN(Number(historyItem.basicSalary))
+        ? Math.max(0, Number(historyItem.basicSalary))
+        : undefined;
+
+    const cleanHistoryPayload: Omit<WorkerPreviousWork, 'id'> = {
+      clientOrProject: historyItem.clientOrProject.trim(),
+      workplace: (historyItem.workplace || '').trim(),
+      startDate: normalizeDateToISO(historyItem.startDate || ''),
+      endDate: normalizeDateToISO(historyItem.endDate || ''),
+      role: (historyItem.role || '').trim(),
+      notes: (historyItem.notes || '').trim(),
+      ...(parsedBasicSalary !== undefined ? { basicSalary: parsedBasicSalary } : {})
+    };
+
     if (editingHistoryId) {
       setFormData(prev => ({
         ...prev,
         workHistory: (prev.workHistory || []).map(item => 
           item.id === editingHistoryId 
-            ? { ...historyItem, id: editingHistoryId } 
+            ? { ...cleanHistoryPayload, id: editingHistoryId } 
             : item
         )
       }));
     } else {
       const newItem: WorkerPreviousWork = {
-        ...historyItem,
+        ...cleanHistoryPayload,
         id: 'hist_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4)
       };
       setFormData(prev => ({
@@ -563,9 +704,11 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       workplace: '',
       startDate: '',
       endDate: '',
+      basicSalary: undefined,
       role: '',
       notes: ''
     });
+    setSuggestedNewStartDate('');
     setEditingHistoryId(null);
     setIsAddingHistory(false);
   };
@@ -576,9 +719,11 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
       workplace: item.workplace || '',
       startDate: normalizeDateToISO(item.startDate || ''),
       endDate: normalizeDateToISO(item.endDate || ''),
+      basicSalary: item.basicSalary,
       role: item.role || '',
       notes: item.notes || ''
     });
+    setSuggestedNewStartDate('');
     setEditingHistoryId(item.id);
     setIsAddingHistory(true);
     setIsArchiveOpen(true);
@@ -592,29 +737,36 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
     setConfirmDeleteHistoryId(null);
   };
 
-  // Archive current workplace/client into history with one click
+  // Open archive sub-form pre-filled with current work & salary (editable before saving)
   const handleArchiveCurrentWork = () => {
     if (!formData.clientName && !formData.workplace) {
       setArchiveNotice('لا توجد بيانات حالية للعميل أو مكان العمل لأرشفتها.');
       return;
     }
 
-    const newItem: WorkerPreviousWork = {
-      id: 'hist_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+    const originalStart = normalizeDateToISO(worker?.startDate || '');
+    const currentStart = normalizeDateToISO(formData.startDate || '');
+    const hasUpdatedStartDate = Boolean(originalStart && currentStart && currentStart > originalStart);
+    const prefillStartDate = hasUpdatedStartDate ? originalStart : currentStart;
+    const prefillEndDate = hasUpdatedStartDate
+      ? subtractOneDayIso(currentStart)
+      : normalizeDateToISO(formData.endDate || '');
+
+    setHistoryItem({
       clientOrProject: formData.clientName || formData.workplace || 'مشروع سابق',
       workplace: formData.workplace || '',
-      startDate: formData.startDate || '',
-      endDate: formData.endDate || new Date().toISOString().split('T')[0],
+      startDate: prefillStartDate,
+      endDate: prefillEndDate,
+      basicSalary: formData.basicSalary,
       role: 'سائق / عامل',
-      notes: 'تمت الأرشفة التلقائية من بيانات العمل السابقة'
-    };
-
-    setFormData(prev => ({
-      ...prev,
-      workHistory: [...(prev.workHistory || []), newItem]
-    }));
+      notes: 'أرشفة العمل الحالي'
+    });
+    setSuggestedNewStartDate(hasUpdatedStartDate ? currentStart : '');
+    setHistoryFormError(null);
+    setEditingHistoryId(null);
+    setIsAddingHistory(true);
     setIsArchiveOpen(true);
-    setArchiveNotice(`تمت أرشفة "${newItem.clientOrProject}" في سجل الأعمال السابقة.`);
+    setArchiveNotice('راجع التواريخ والراتب الأساسي للفترة المؤرشفة ثم اضغط "إضافة إلى الأرشيف".');
   };
 
   const validateForm = (): Record<string, string> => {
@@ -668,8 +820,33 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
     return errors;
   };
 
+  const executeSaveWithLock = async (
+    payload: Omit<Worker, 'id'>,
+    targetId?: string,
+    options?: { replacedBusLocation?: string; transferMode?: 'transfer' | 'correction' }
+  ) => {
+    if (submitLockRef.current || isSubmitting) return;
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    setFormSaveError(null);
+    try {
+      await onSave(payload, targetId, options);
+    } catch (err) {
+      setFormSaveError(
+        err instanceof Error && err.message
+          ? 'تعذر إتمام عملية الحفظ في قاعدة البيانات. لم يتم تعديل بيانات العامل أو الأرشيف.'
+          : 'حدث خطأ أثناء الحفظ. لم يتم تعديل البيانات.'
+      );
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || isSubmitting) return;
+
     const errors = validateForm();
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
@@ -682,6 +859,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
     }
 
     setFieldErrors({});
+    setFormSaveError(null);
     let finalNotes = formData.notes;
     let finalPreviousBuses = formData.previousBuses || '';
     const currentTarget = activeWorkerToUpdate || worker;
@@ -734,19 +912,62 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
     };
 
     const activeTargetId = activeWorkerToUpdate?.id || worker?.id;
+
+    // Only for existing workers (not new workers): ask whether workplace/client change is a transfer or correction
+    if (currentTarget && activeTargetId && hasWorkSiteOrClientChanged(currentTarget, formData)) {
+      setTransferPendingSaveData(saveData);
+      setPendingIsReassignment(isReassignment);
+      setPendingTransferMode(undefined);
+      setTransferModalError(null);
+      setShowTransferModal(true);
+      return;
+    }
+
     if (isReassignment) {
       setPendingSaveData(saveData);
+      setPendingTransferMode(undefined);
       setReplacedBusLocationChoice('');
       setCustomReplacedBusLocation('');
       setReassignmentLocationError(null);
       setShowConfirmModal(true);
     } else {
-      try {
-        setIsSubmitting(true);
-        await onSave(saveData, activeTargetId);
-      } finally {
-        setIsSubmitting(false);
+      await executeSaveWithLock(saveData, activeTargetId);
+    }
+  };
+
+  const handleConfirmTransferChoice = async (mode: 'transfer' | 'correction') => {
+    if (submitLockRef.current || isSubmitting || !transferPendingSaveData) return;
+    const currentTarget = activeWorkerToUpdate || worker;
+    const activeTargetId = currentTarget?.id;
+
+    if (!currentTarget || !activeTargetId) {
+      setShowTransferModal(false);
+      return;
+    }
+
+    let finalData: Omit<Worker, 'id'> = transferPendingSaveData;
+
+    if (mode === 'transfer') {
+      const prepared = prepareWorkerTransferSave(currentTarget, transferPendingSaveData);
+      if (prepared.ok === false) {
+        setTransferModalError(prepared.error);
+        return;
       }
+      finalData = prepared.data;
+    }
+
+    setTransferModalError(null);
+    setShowTransferModal(false);
+
+    if (pendingIsReassignment) {
+      setPendingSaveData(finalData);
+      setPendingTransferMode(mode);
+      setReplacedBusLocationChoice('');
+      setCustomReplacedBusLocation('');
+      setReassignmentLocationError(null);
+      setShowConfirmModal(true);
+    } else {
+      await executeSaveWithLock(finalData, activeTargetId, { transferMode: mode });
     }
   };
 
@@ -764,6 +985,15 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
   }, [buses, allWorkers]);
 
   const currentAssignedTarget = activeWorkerToUpdate || worker;
+  const paidSalaryConflict = React.useMemo(() => {
+    if (!showTransferModal || !currentAssignedTarget?.id) return null;
+    return checkPaidSalaryConflictForDate(
+      salaries,
+      currentAssignedTarget.id,
+      transferPendingSaveData?.startDate || formData.startDate
+    );
+  }, [showTransferModal, salaries, currentAssignedTarget, transferPendingSaveData, formData.startDate]);
+
   const replacedBusRecord = React.useMemo(() => {
     if (!currentAssignedTarget) return undefined;
     return (
@@ -775,6 +1005,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
   }, [buses, currentAssignedTarget]);
 
   const handleConfirmSave = async () => {
+    if (submitLockRef.current || isSubmitting) return;
     const finalLocation = replacedBusLocationChoice === '__custom__'
       ? customReplacedBusLocation.trim()
       : replacedBusLocationChoice.trim();
@@ -786,12 +1017,10 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
 
     const activeTargetId = activeWorkerToUpdate?.id || worker?.id;
     if (pendingSaveData) {
-      try {
-        setIsSubmitting(true);
-        await onSave(pendingSaveData, activeTargetId, { replacedBusLocation: finalLocation });
-      } finally {
-        setIsSubmitting(false);
-      }
+      await executeSaveWithLock(pendingSaveData, activeTargetId, {
+        replacedBusLocation: finalLocation,
+        ...(pendingTransferMode ? { transferMode: pendingTransferMode } : {})
+      });
     }
     setShowConfirmModal(false);
   };
@@ -1611,22 +1840,11 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                   {isArchiveOpen && (
                     <div className="p-4 pt-3 border-t border-border space-y-4 bg-surface/50">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <p className="text-[11px] text-text-muted font-bold leading-relaxed">
-                          <span className="text-text-main">أرشفة العمل الحالي:</span> ينسخ العميل ومكان العمل الحاليين إلى الأرشيف مباشرة.{' '}
-                          <span className="text-text-main">إضافة مشروع سابق:</span> لتسجيل مشروع أو شركة أقدم يدوياً.
+                        <p className="text-xs text-text-muted font-bold leading-relaxed">
+                          عند نقل العامل من تبويب <span className="text-text-main">العمل</span> يُؤرشف العمل القديم تلقائياً عند الحفظ.{' '}
+                          <span className="text-text-main">إضافة مشروع سابق:</span> لتسجيل أعمال قديمة مع راتبها يدوياً.
                         </p>
                         <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                          {(formData.clientName || formData.workplace) && (
-                            <button
-                              type="button"
-                              onClick={handleArchiveCurrentWork}
-                              className="px-3 py-1.5 bg-surface text-text-main border border-border rounded-xl text-xs font-bold flex items-center gap-1.5 hover:bg-background transition-colors cursor-pointer"
-                            >
-                              <Archive className="w-3.5 h-3.5 text-primary" />
-                              أرشفة العمل الحالي
-                            </button>
-                          )}
-
                           {!isAddingHistory && (
                             <button
                               type="button"
@@ -1636,9 +1854,11 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                                   workplace: '',
                                   startDate: '',
                                   endDate: '',
+                                  basicSalary: formData.basicSalary,
                                   role: 'سائق حافلة',
                                   notes: ''
                                 });
+                                setSuggestedNewStartDate('');
                                 setHistoryFormError(null);
                                 setEditingHistoryId(null);
                                 setIsAddingHistory(true);
@@ -1651,6 +1871,39 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                           )}
                         </div>
                       </div>
+
+                      {/* Collapsed Advanced Options containing manual Archive Current Work */}
+                      {(formData.clientName || formData.workplace) && (
+                        <div className="rounded-xl border border-border bg-background/60 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => setIsAdvancedArchiveOpen(prev => !prev)}
+                            className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-text-muted hover:text-text-main hover:bg-surface/60 transition-colors cursor-pointer"
+                          >
+                            <span>خيارات متقدمة (أرشفة يدوية)</span>
+                            <ChevronDown
+                              className={`w-4 h-4 transition-transform ${
+                                isAdvancedArchiveOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+                          {isAdvancedArchiveOpen && (
+                            <div className="px-3.5 py-3 border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-surface/40">
+                              <p className="text-xs text-text-muted font-bold">
+                                نسخ بيانات العمل الحالي إلى نموذج الأرشيف يدوياً دون انتظار تغيير الموقع.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={handleArchiveCurrentWork}
+                                className="px-3 py-1.5 bg-surface text-text-main border border-border rounded-xl text-xs font-bold flex items-center gap-1.5 hover:bg-background transition-colors cursor-pointer shrink-0"
+                              >
+                                <Archive className="w-3.5 h-3.5 text-primary" />
+                                أرشفة العمل الحالي
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {archiveNotice && (
                         <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
@@ -1679,6 +1932,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                                 setIsAddingHistory(false);
                                 setEditingHistoryId(null);
                                 setHistoryFormError(null);
+                                setSuggestedNewStartDate('');
                               }}
                               className="p-1 hover:bg-background rounded-lg text-text-muted cursor-pointer"
                             >
@@ -1688,7 +1942,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
                             <div>
-                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                              <label className="text-xs font-bold text-text-muted mb-1 block">
                                 اسم العميل / المشروع / الشركة <span className="text-red-500">*</span>
                               </label>
                               <input
@@ -1702,12 +1956,12 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                                 className="w-full bg-background border border-border rounded-xl px-3 py-2 text-xs font-bold focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none"
                               />
                               {historyFormError && (
-                                <p className="text-[11px] font-bold text-red-600 mt-1">{historyFormError}</p>
+                                <p className="text-xs font-bold text-red-600 mt-1">{historyFormError}</p>
                               )}
                             </div>
 
                             <div>
-                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                              <label className="text-xs font-bold text-text-muted mb-1 block">
                                 مكان العمل / المدينة
                               </label>
                               <input
@@ -1720,7 +1974,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                             </div>
 
                             <div>
-                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                              <label className="text-xs font-bold text-text-muted mb-1 block">
                                 المسمى الوظيفي / الدور
                               </label>
                               <input
@@ -1733,7 +1987,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                             </div>
 
                             <div>
-                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                              <label className="text-xs font-bold text-text-muted mb-1 block">
                                 من تاريخ (YYYY-MM-DD)
                               </label>
                               <DateFieldYYYYMMDD
@@ -1743,17 +1997,62 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                             </div>
 
                             <div>
-                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                              <label className="text-xs font-bold text-text-muted mb-1 block">
                                 حتى تاريخ (YYYY-MM-DD)
                               </label>
                               <DateFieldYYYYMMDD
                                 value={historyItem.endDate}
                                 onChange={(iso) => setHistoryItem(prev => ({ ...prev, endDate: iso }))}
                               />
+                              {suggestedArchiveEndDate && suggestedArchiveEndDate !== normalizeIsoDateString(historyItem.endDate) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setHistoryItem(prev => ({ ...prev, endDate: suggestedArchiveEndDate }))}
+                                  className="mt-1.5 text-xs font-bold text-primary hover:underline flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                                  <span>اقتراح نهاية الفترة: <span dir="ltr" className="font-mono">{suggestedArchiveEndDate}</span> (بداية الجديد - 1)</span>
+                                </button>
+                              )}
                             </div>
 
+                            {canAccessSalaries && (
+                              <div>
+                                <label className="text-xs font-bold text-text-muted mb-1 block">
+                                  الراتب الأساسي للفترة (ر.س)
+                                </label>
+                                <input
+                                  type="number"
+                                  dir="ltr"
+                                  min="0"
+                                  step="any"
+                                  placeholder={formData.basicSalary ? String(formData.basicSalary) : 'مثال: 2000'}
+                                  value={historyItem.basicSalary ?? ''}
+                                  onChange={(e) => {
+                                    const raw = toWesternDigits(e.target.value);
+                                    setHistoryItem(prev => ({
+                                      ...prev,
+                                      basicSalary: raw.trim() === '' ? undefined : Number(raw)
+                                    }));
+                                  }}
+                                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-xs font-mono font-bold focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none text-left"
+                                />
+                              </div>
+                            )}
+
                             <div>
-                              <label className="text-[11px] font-bold text-text-muted mb-1 block">
+                              <label className="text-xs font-bold text-text-muted mb-1 block">
+                                بداية العمل الجديد (اختياري لاقتراح النهاية)
+                              </label>
+                              <DateFieldYYYYMMDD
+                                value={suggestedNewStartDate}
+                                onChange={(iso) => setSuggestedNewStartDate(iso)}
+                                placeholder="YYYY-MM-DD"
+                              />
+                            </div>
+
+                            <div className="sm:col-span-2">
+                              <label className="text-xs font-bold text-text-muted mb-1 block">
                                 ملاحظات أو سبب الانتقال
                               </label>
                               <input
@@ -1766,6 +2065,20 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                             </div>
                           </div>
 
+                          {historySoftWarnings.length > 0 && (
+                            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-1">
+                              <div className="flex items-center gap-1.5 text-xs font-black text-amber-800 dark:text-amber-200">
+                                <AlertTriangle className="w-4 h-4 shrink-0" />
+                                <span>تنبيهات للمراجعة (غير مانعة للحفظ):</span>
+                              </div>
+                              <ul className="list-disc pr-5 space-y-0.5 text-xs font-bold text-amber-800/90 dark:text-amber-200/90">
+                                {historySoftWarnings.map((warn, i) => (
+                                  <li key={i}>{warn}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
                           <div className="flex justify-end gap-2 pt-1">
                             <button
                               type="button"
@@ -1773,6 +2086,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                                 setIsAddingHistory(false);
                                 setEditingHistoryId(null);
                                 setHistoryFormError(null);
+                                setSuggestedNewStartDate('');
                               }}
                               className="px-3.5 py-2 bg-background text-text-muted border border-border rounded-xl text-xs font-bold hover:bg-surface cursor-pointer"
                             >
@@ -1804,13 +2118,18 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                                     {item.clientOrProject}
                                   </span>
                                   {item.workplace && (
-                                    <span className="text-[11px] font-bold px-2 py-0.5 bg-background border border-border text-text-muted rounded-lg">
+                                    <span className="text-xs font-bold px-2 py-0.5 bg-background border border-border text-text-muted rounded-lg">
                                       {item.workplace}
                                     </span>
                                   )}
                                   {item.role && (
-                                    <span className="text-[11px] font-bold px-2 py-0.5 bg-primary/10 text-primary rounded-lg">
+                                    <span className="text-xs font-bold px-2 py-0.5 bg-primary/10 text-primary rounded-lg">
                                       {item.role}
+                                    </span>
+                                  )}
+                                  {canAccessSalaries && item.basicSalary !== undefined && (
+                                    <span className="text-xs font-mono font-bold px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 rounded-lg">
+                                      {Number(item.basicSalary).toLocaleString('en-US')} ر.س
                                     </span>
                                   )}
                                 </div>
@@ -1822,7 +2141,7 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
                                     <span>{item.endDate || 'مستمر'}</span>
                                   </span>
                                   {item.notes && (
-                                    <span className="text-[11px] text-text-muted font-sans font-normal">
+                                    <span className="text-xs text-text-muted font-sans font-normal">
                                       ({item.notes})
                                     </span>
                                   )}
@@ -1901,6 +2220,13 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
           </form>
         </div>
 
+        {formSaveError && (
+          <div className="px-6 py-2.5 bg-red-50 dark:bg-red-950/30 border-t border-red-200 dark:border-red-800 text-xs font-bold text-red-700 dark:text-red-300 flex items-center gap-2 shrink-0">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{formSaveError}</span>
+          </div>
+        )}
+
         {/* Footer Actions */}
         <div className="px-6 py-4 bg-surface border-t border-border flex items-center gap-3 shrink-0">
           <button 
@@ -1950,6 +2276,132 @@ export const WorkerForm: React.FC<WorkerFormProps> = ({
           </button>
         </div>
       </motion.div>
+
+      {/* Transfer vs Correction Confirmation Modal */}
+      <AnimatePresence>
+        {showTransferModal && currentAssignedTarget && transferPendingSaveData && (
+          <div className="fixed inset-0 bg-[#00000090] backdrop-blur-md z-[210] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-surface max-w-lg w-full rounded-3xl overflow-hidden shadow-2xl border border-border p-6 space-y-4"
+              dir="rtl"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                    <Archive className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black text-text-main">
+                      تحديد نوع التغيير على بيانات العمل
+                    </h3>
+                    <p className="text-xs font-bold text-text-muted mt-0.5">
+                      تغيّر مكان العمل أو المشروع عن القيمة المحفوظة للعامل.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setShowTransferModal(false);
+                    setTransferModalError(null);
+                  }}
+                  className="p-1.5 rounded-lg text-text-muted hover:bg-background cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Preview of Old vs New work */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="p-3 rounded-2xl bg-background border border-border space-y-1">
+                  <div className="font-black text-text-muted">العمل الحالي (المحفوظ)</div>
+                  <div className="font-black text-text-main">
+                    {currentAssignedTarget.workplace || '—'} / {currentAssignedTarget.clientName || '—'}
+                  </div>
+                  <div className="font-mono font-bold text-text-muted" dir="ltr">
+                    {normalizeIsoDateString(currentAssignedTarget.startDate) || '—'}
+                  </div>
+                  {canAccessSalaries && (
+                    <div className="font-mono font-bold text-text-main">
+                      الراتب: {currentAssignedTarget.basicSalary !== undefined ? `${Number(currentAssignedTarget.basicSalary).toLocaleString('en-US')} ر.س` : 'غير محدد'}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-2xl bg-primary/5 border border-primary/20 space-y-1">
+                  <div className="font-black text-primary">العمل الجديد (المدخل)</div>
+                  <div className="font-black text-text-main">
+                    {transferPendingSaveData.workplace || '—'} / {transferPendingSaveData.clientName || '—'}
+                  </div>
+                  <div className="font-mono font-bold text-text-main" dir="ltr">
+                    {normalizeIsoDateString(transferPendingSaveData.startDate) || '—'}
+                  </div>
+                  {canAccessSalaries && (
+                    <div className="font-mono font-bold text-primary">
+                      الراتب: {transferPendingSaveData.basicSalary !== undefined ? `${Number(transferPendingSaveData.basicSalary).toLocaleString('en-US')} ر.س` : 'غير محدد'}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {paidSalaryConflict && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex items-start gap-2 text-xs font-bold text-amber-800 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    هذا الشهر (<span dir="ltr" className="font-mono">{paidSalaryConflict.month}</span>) تم صرفه ولن يُعاد حسابه، ولن يتم تعديل سجل الراتب المحفوظ.
+                  </span>
+                </div>
+              )}
+
+              {transferModalError && (
+                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 space-y-2 text-xs font-bold text-red-700 dark:text-red-300">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{transferModalError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTransferModal(false);
+                      setFieldErrors(prev => ({ ...prev, startDate: transferModalError }));
+                      setActiveTab('work');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-red-300 text-red-700 font-black hover:bg-red-100 transition-colors cursor-pointer"
+                  >
+                    العودة لتعديل تاريخ بداية العمل الجديد
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => handleConfirmTransferChoice('transfer')}
+                  className="w-full py-3 px-4 rounded-xl bg-primary hover:bg-secondary text-white text-xs font-black flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-60"
+                >
+                  {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Archive className="w-4 h-4" />}
+                  <span>انتقال لعمل جديد (أرشفة تلقائية للعمل الحالي)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => handleConfirmTransferChoice('correction')}
+                  className="w-full py-3 px-4 rounded-xl bg-surface hover:bg-background text-text-main border border-border text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60"
+                >
+                  <Edit2 className="w-4 h-4" />
+                  <span>تصحيح بيانات فقط (بدون أرشفة)</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Discard Changes Confirmation Modal */}
       <AnimatePresence>

@@ -45,6 +45,8 @@ service cloud.firestore {
       return data.operationalNumber is string && data.operationalNumber.size() <= 100 &&
              data.plateNumber is string && data.plateNumber.size() <= 100 &&
              data.category is string && data.category.size() <= 100 &&
+             (data.get('serialNumber', '') is string && data.get('serialNumber', '').size() <= 100) &&
+             (data.get('chassisNumber', '') is string && data.get('chassisNumber', '').size() <= 100) &&
              (data.get('model', '') is string) && (data.get('manufacturer', '') is string) &&
              (data.get('color', '') is string) && (data.get('technicalStatus', '') is string) &&
              (data.get('location', '') is string) && (data.get('notes', '') is string) &&
@@ -90,7 +92,7 @@ service cloud.firestore {
     }
 
     match /buses/{busId} {
-      allow read: if true;
+      allow read: if isApproved();
       allow create: if isEditor() && isValidId(busId) && isValidBus(request.resource.data);
       allow update: if isEditor() && isValidBus(request.resource.data);
       allow delete: if isAdmin();
@@ -147,13 +149,13 @@ service cloud.firestore {
     }
 
     match /company_drivers/{driverId} {
-      allow read: if true;
+      allow read: if isApproved();
       allow write: if isAdmin();
     }
 
     match /driver_responses/{responseId} {
-      allow read: if true;
-      allow create: if isValidDriverResponse(request.resource.data);
+      allow read: if isApproved();
+      allow create: if isApproved() && isValidDriverResponse(request.resource.data);
       allow update, delete: if isAdmin();
     }
   }

@@ -7,6 +7,8 @@
       "properties": {
         "operationalNumber": { "type": "string" },
         "plateNumber": { "type": "string" },
+        "serialNumber": { "type": "string" },
+        "chassisNumber": { "type": "string" },
         "category": { "type": "string" },
         "model": { "type": "string" },
         "manufacturer": { "type": "string" },

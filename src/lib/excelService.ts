@@ -8,6 +8,75 @@ import {
 
 export { normalizeBusLocation, copyDriverResponsesToGoogleSheetsClipboard };
 
+const BUS_TEXT_EXPORT_COLUMNS = ['الرقم التسلسلي', 'رقم الهيكل'];
+
+const SERIAL_NUMBER_HEADERS = new Set([
+  'الرقم التسلسلي',
+  'رقم تسلسلي',
+  'Serial Number',
+  'Serial No',
+  'Serial',
+  'serialNumber'
+]);
+
+const CHASSIS_NUMBER_HEADERS = new Set([
+  'رقم الهيكل',
+  'رقم هيكل',
+  'Chassis Number',
+  'Chassis No',
+  'Chassis',
+  'VIN',
+  'chassisNumber'
+]);
+
+const normalizeOptionalBusString = (value: unknown): string => {
+  if (value === undefined || value === null) return '';
+  const str = String(value).trim();
+  if (str === '—' || str === '-') return '';
+  return str;
+};
+
+const enforceTextColumns = (ws: XLSX.WorkSheet, headers: string[], textColumnNames: string[]) => {
+  if (!ws['!ref'] || headers.length === 0) return;
+  const range = XLSX.utils.decode_range(ws['!ref']);
+  const colIndices = textColumnNames
+    .map((name) => headers.indexOf(name))
+    .filter((idx) => idx >= 0);
+
+  colIndices.forEach((colIdx) => {
+    for (let r = range.s.r + 1; r <= range.e.r; r++) {
+      const addr = XLSX.utils.encode_cell({ r, c: colIdx });
+      const cell = ws[addr];
+      if (!cell) continue;
+      const textVal = cell.v === undefined || cell.v === null ? '' : String(cell.v);
+      ws[addr] = {
+        ...cell,
+        t: 's',
+        v: textVal,
+        w: textVal,
+        z: '@'
+      };
+    }
+  });
+};
+
+const readCellAsText = (worksheet: XLSX.WorkSheet, rowIdx: number, colIdx: number): string => {
+  if (colIdx < 0) return '';
+  const addr = XLSX.utils.encode_cell({ r: rowIdx, c: colIdx });
+  const cell = worksheet[addr];
+  if (!cell) return '';
+  if (cell.t === 's' && cell.v !== undefined && cell.v !== null) {
+    return String(cell.v);
+  }
+  if (cell.w !== undefined && cell.w !== null && String(cell.w).trim() !== '') {
+    return String(cell.w);
+  }
+  if (cell.v !== undefined && cell.v !== null) {
+    return String(cell.v);
+  }
+  return '';
+};
+
 /**
  * Safely appends a sheet to a workbook ensuring:
  * 1. Name never exceeds Excel's 31 character limit
@@ -194,6 +263,8 @@ export const exportDashboardStatsToExcel = (buses: Bus[], workers: Worker[] = []
     return {
       'رقم التشغيل': bus.operationalNumber,
       'رقم اللوحة': bus.plateNumber,
+      'الرقم التسلسلي': normalizeOptionalBusString(bus.serialNumber),
+      'رقم الهيكل': normalizeOptionalBusString(bus.chassisNumber),
       'مكان العمل الحالي': normalizeBusLocation(bus.location),
       'الموديل': bus.model || '-',
       'الشركة المصنعة': bus.manufacturer || '-',
@@ -213,6 +284,9 @@ export const exportDashboardStatsToExcel = (buses: Bus[], workers: Worker[] = []
   const locationSheet = XLSX.utils.json_to_sheet(locationsSheetData);
   const matrixSheet = XLSX.utils.json_to_sheet(locationModelMatrixData);
   const fleetSheet = XLSX.utils.json_to_sheet(detailedFleetData);
+  if (detailedFleetData.length > 0) {
+    enforceTextColumns(fleetSheet, Object.keys(detailedFleetData[0]), BUS_TEXT_EXPORT_COLUMNS);
+  }
 
   setupWorksheet(summarySheet, summarySheetData);
   setupWorksheet(locationSheet, locationsSheetData);
@@ -636,6 +710,8 @@ export const exportLocationModelStatsToExcel = (
       'عدد الحافلات': 1,
       'رقم التشغيل': bus.operationalNumber,
       'رقم اللوحة': bus.plateNumber,
+      'الرقم التسلسلي': normalizeOptionalBusString(bus.serialNumber),
+      'رقم الهيكل': normalizeOptionalBusString(bus.chassisNumber),
       'عدد المقاعد': bus.seatsCount ? `${bus.seatsCount} راكب` : '—',
       'حالة التشغيل الميدانية': opStatus,
       'الحالة الفنية': bus.technicalStatus || '—',
@@ -646,6 +722,9 @@ export const exportLocationModelStatsToExcel = (
   });
 
   const fleetListSheet = XLSX.utils.json_to_sheet(fleetListRows);
+  if (fleetListRows.length > 0) {
+    enforceTextColumns(fleetListSheet, Object.keys(fleetListRows[0]), BUS_TEXT_EXPORT_COLUMNS);
+  }
   setupWorksheet(fleetListSheet, fleetListRows);
   safeAddSheet(workbook, fleetListSheet, isFiltered ? `حافلات ${locationFilter}` : 'كشف الحافلات الميداني');
 
@@ -658,9 +737,11 @@ export const exportLocationModelStatsToExcel = (
 };
 
 export const exportToExcel = (data: Bus[]) => {
-  const worksheet = XLSX.utils.json_to_sheet(data.map(bus => ({
+  const rows = data.map(bus => ({
     'رقم التشغيل': bus.operationalNumber,
     'رقم اللوحة': bus.plateNumber,
+    'الرقم التسلسلي': normalizeOptionalBusString(bus.serialNumber),
+    'رقم الهيكل': normalizeOptionalBusString(bus.chassisNumber),
     'فئة الحافلة': bus.category,
     'الموديل': bus.model,
     'الشركة المصنعة': bus.manufacturer,
@@ -669,7 +750,15 @@ export const exportToExcel = (data: Bus[]) => {
     'حالة الباص الفنية': bus.technicalStatus,
     'موقع عمل الباص': normalizeBusLocation(bus.location),
     'ملاحظات': bus.notes,
-  })));
+  }));
+  const headers = rows.length > 0
+    ? Object.keys(rows[0])
+    : ['رقم التشغيل', 'رقم اللوحة', 'الرقم التسلسلي', 'رقم الهيكل', 'فئة الحافلة', 'الموديل', 'الشركة المصنعة', 'اللون', 'عدد المقاعد', 'حالة الباص الفنية', 'موقع عمل الباص', 'ملاحظات'];
+  const worksheet = rows.length > 0
+    ? XLSX.utils.json_to_sheet(rows, { header: headers })
+    : XLSX.utils.aoa_to_sheet([headers]);
+  enforceTextColumns(worksheet, headers, BUS_TEXT_EXPORT_COLUMNS);
+  (worksheet as any)['!views'] = [{ rightToLeft: true }];
   const workbook = XLSX.utils.book_new();
   safeAddSheet(workbook, worksheet, 'الأسطول');
   XLSX.writeFile(workbook, `أسطول_درة_المنورة_${new Date().toLocaleDateString('ar-SA')}.xlsx`);
@@ -1023,34 +1112,98 @@ const formatExcelDate = (val: any) => {
   return String(val);
 };
 
+export const parseBusesFromWorksheet = (worksheet: XLSX.WorkSheet): Partial<Bus>[] => {
+  if (!worksheet || !worksheet['!ref']) return [];
+  const range = XLSX.utils.decode_range(worksheet['!ref']);
+  const headerMap = new Map<string, number>();
+
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    const headerText = readCellAsText(worksheet, range.s.r, c).trim();
+    if (headerText && !headerMap.has(headerText)) {
+      headerMap.set(headerText, c);
+    }
+  }
+
+  const findColIndex = (candidates: string[] | Set<string>): number => {
+    const list = Array.isArray(candidates) ? candidates : Array.from(candidates);
+    for (const candidate of list) {
+      const idx = headerMap.get(candidate);
+      if (idx !== undefined) return idx;
+    }
+    return -1;
+  };
+
+  const opCol = findColIndex(['رقم التشغيل', 'Operational Number']);
+  const plateCol = findColIndex(['رقم اللوحة', 'Plate Number']);
+  const serialCol = findColIndex(SERIAL_NUMBER_HEADERS);
+  const chassisCol = findColIndex(CHASSIS_NUMBER_HEADERS);
+  const categoryCol = findColIndex(['فئة الحافلة', 'Category']);
+  const modelCol = findColIndex(['الموديل', 'Model']);
+  const manufacturerCol = findColIndex(['الشركة المصنعة', 'Manufacturer']);
+  const colorCol = findColIndex(['اللون', 'Color']);
+  const statusCol = findColIndex(['حالة الباص الفنية', 'Technical Status']);
+  const locationCol = findColIndex(['موقع عمل الباص', 'Location']);
+  const notesCol = findColIndex(['ملاحظات', 'Notes']);
+  const seatsCol = findColIndex(['عدد المقاعد', 'Seats Count', 'Seats', 'سعة المقاعد', 'عدد مقاعد الحافلة']);
+
+  const mappedData: Partial<Bus>[] = [];
+
+  for (let r = range.s.r + 1; r <= range.e.r; r++) {
+    const operationalNumber = readCellAsText(worksheet, r, opCol).trim();
+    const plateNumber = readCellAsText(worksheet, r, plateCol).trim();
+    if (!operationalNumber || !plateNumber) continue;
+
+    const rawSeats = readCellAsText(worksheet, r, seatsCol).trim();
+    const parsedSeats = rawSeats ? Number(rawSeats) : undefined;
+
+    const busRow: Partial<Bus> = {
+      operationalNumber,
+      plateNumber,
+      category: readCellAsText(worksheet, r, categoryCol).trim(),
+      model: readCellAsText(worksheet, r, modelCol).trim(),
+      manufacturer: readCellAsText(worksheet, r, manufacturerCol).trim(),
+      color: readCellAsText(worksheet, r, colorCol).trim(),
+      technicalStatus: readCellAsText(worksheet, r, statusCol).trim(),
+      location: readCellAsText(worksheet, r, locationCol).trim(),
+      notes: readCellAsText(worksheet, r, notesCol).trim(),
+      seatsCount: parsedSeats !== undefined && !isNaN(parsedSeats) ? parsedSeats : undefined,
+    };
+
+    // Only include serialNumber/chassisNumber when the column exists and has a non-empty value
+    // so imports missing those columns (or with blank cells) never erase existing Firestore values.
+    if (serialCol >= 0) {
+      const serialVal = normalizeOptionalBusString(readCellAsText(worksheet, r, serialCol));
+      if (serialVal) {
+        busRow.serialNumber = serialVal;
+      }
+    }
+
+    if (chassisCol >= 0) {
+      const chassisVal = normalizeOptionalBusString(readCellAsText(worksheet, r, chassisCol));
+      if (chassisVal) {
+        busRow.chassisNumber = chassisVal;
+      }
+    }
+
+    mappedData.push(busRow);
+  }
+
+  return mappedData;
+};
+
 export const parseExcel = (file: File): Promise<Partial<Bus>[]> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
-      const data = new Uint8Array(e.target?.result as ArrayBuffer);
-      const workbook = XLSX.read(data, { type: 'array', cellDates: true });
-      const sheetName = workbook.SheetNames[0];
-      const worksheet = workbook.Sheets[sheetName];
-      const json = XLSX.utils.sheet_to_json(worksheet) as any[];
-      
-      const mappedData = json.map(row => {
-        const rawSeats = row['عدد المقاعد'] || row['Seats Count'] || row['Seats'] || row['سعة المقاعد'] || row['عدد مقاعد الحافلة'] || '';
-        const parsedSeats = rawSeats ? Number(rawSeats) : undefined;
-        return {
-          operationalNumber: String(row['رقم التشغيل'] || row['Operational Number'] || row['رقم التشغيل'] || ''),
-          plateNumber: String(row['رقم اللوحة'] || row['Plate Number'] || ''),
-          category: String(row['فئة الحافلة'] || row['Category'] || ''),
-          model: String(row['الموديل'] || row['Model'] || ''),
-          manufacturer: String(row['الشركة المصنعة'] || row['Manufacturer'] || ''),
-          color: String(row['اللون'] || row['Color'] || ''),
-          technicalStatus: String(row['حالة الباص الفنية'] || row['Technical Status'] || ''),
-          location: String(row['موقع عمل الباص'] || row['Location'] || ''),
-          notes: String(row['ملاحظات'] || row['Notes'] || ''),
-          seatsCount: isNaN(parsedSeats as any) ? undefined : parsedSeats,
-        };
-      }).filter(b => b.operationalNumber && b.plateNumber);
-      
-      resolve(mappedData);
+      try {
+        const data = new Uint8Array(e.target?.result as ArrayBuffer);
+        const workbook = XLSX.read(data, { type: 'array', cellDates: true, cellNF: true, cellText: true });
+        const sheetName = workbook.SheetNames[0];
+        const worksheet = workbook.Sheets[sheetName];
+        resolve(parseBusesFromWorksheet(worksheet));
+      } catch (err) {
+        reject(err);
+      }
     };
     reader.onerror = reject;
     reader.readAsArrayBuffer(file);

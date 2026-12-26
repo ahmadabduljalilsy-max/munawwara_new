@@ -97,6 +97,8 @@ export const FleetList: React.FC<FleetListProps> = ({
       const matchesSearch = 
         bus.operationalNumber.toLowerCase().includes(searchLower) ||
         bus.plateNumber.toLowerCase().includes(searchLower) ||
+        (bus.serialNumber || '').toLowerCase().includes(searchLower) ||
+        (bus.chassisNumber || '').toLowerCase().includes(searchLower) ||
         busLoc.toLowerCase().includes(searchLower) ||
         (bus.category || '').toLowerCase().includes(searchLower);
       
@@ -275,7 +277,7 @@ export const FleetList: React.FC<FleetListProps> = ({
           <div className="flex items-center gap-2 px-1">
             <span className="text-[10px] font-black text-text-muted/60 uppercase tracking-tighter">مجال البحث:</span>
             <div className="flex flex-wrap gap-1.5">
-              {['رقم التشغيل', 'رقم اللوحة', 'الموقع', 'الفئة'].map((field) => (
+              {['رقم التشغيل', 'رقم اللوحة', 'الرقم التسلسلي', 'رقم الهيكل', 'الموقع', 'الفئة'].map((field) => (
                 <span 
                   key={field}
                   className={`text-[9px] px-2 py-0.5 rounded-full border transition-all ${
@@ -450,6 +452,29 @@ export const FleetList: React.FC<FleetListProps> = ({
                       <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
                         <span className="w-2 h-2 rounded-full bg-primary shrink-0" />
                         <span className="truncate">{bus.model}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-border/40">
+                    <div className="space-y-1 min-w-0">
+                      <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300 uppercase">الرقم التسلسلي</span>
+                      <div
+                        dir="ltr"
+                        title={bus.serialNumber?.trim() || '—'}
+                        className="text-xs font-bold text-slate-900 dark:text-white font-mono truncate text-right"
+                      >
+                        {bus.serialNumber?.trim() || '—'}
+                      </div>
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300 uppercase">رقم الهيكل</span>
+                      <div
+                        dir="ltr"
+                        title={bus.chassisNumber?.trim() || '—'}
+                        className="text-xs font-bold text-slate-900 dark:text-white font-mono truncate text-right"
+                      >
+                        {bus.chassisNumber?.trim() || '—'}
                       </div>
                     </div>
                   </div>

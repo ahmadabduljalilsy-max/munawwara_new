@@ -2,6 +2,8 @@ export interface Bus {
   id: string;
   operationalNumber: string;
   plateNumber: string;
+  serialNumber?: string;
+  chassisNumber?: string;
   category: string;
   model: string;
   manufacturer: string;

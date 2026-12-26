@@ -69,32 +69,36 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, subtitle, buses, 
 
       {/* Table for multiple buses */}
       {buses && buses.length > 1 && (
-        <table className="w-full border-collapse border border-[#E5E7EB] text-sm">
+        <table className="w-full border-collapse border border-[#E5E7EB] text-[10px]">
           <thead>
             <tr className="bg-[#F9FAFB]">
-              <th className="border border-[#E5E7EB] p-3 text-right">رقم التشغيل</th>
-              <th className="border border-[#E5E7EB] p-3 text-right">رقم اللوحة</th>
-              <th className="border border-[#E5E7EB] p-3 text-right">الفئة</th>
-              <th className="border border-[#E5E7EB] p-3 text-right">اللون</th>
-              <th className="border border-[#E5E7EB] p-3 text-right">عدد المقاعد</th>
-              <th className="border border-[#E5E7EB] p-3 text-right">الموديل</th>
-              <th className="border border-[#E5E7EB] p-3 text-right">الموقع</th>
-              <th className="border border-[#E5E7EB] p-3 text-right">الحالة</th>
-              <th className="border border-[#E5E7EB] p-3 text-right">ملاحظات</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">رقم التشغيل</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">رقم اللوحة</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">الرقم التسلسلي</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">رقم الهيكل</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">الفئة</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">اللون</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">عدد المقاعد</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">الموديل</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">الموقع</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">الحالة</th>
+              <th className="border border-[#E5E7EB] p-2 text-right">ملاحظات</th>
             </tr>
           </thead>
           <tbody>
             {buses.map((bus) => (
               <tr key={bus.id}>
-                <td className="border border-[#E5E7EB] p-3 font-bold">{bus.operationalNumber}</td>
-                <td className="border border-[#E5E7EB] p-3">{bus.plateNumber}</td>
-                <td className="border border-[#E5E7EB] p-3">{bus.category}</td>
-                <td className="border border-[#E5E7EB] p-3">{bus.color || '-'}</td>
-                <td className="border border-[#E5E7EB] p-3 font-bold">{bus.seatsCount ? `${bus.seatsCount} مقعد` : '-'}</td>
-                <td className="border border-[#E5E7EB] p-3">{bus.model}</td>
-                <td className="border border-[#E5E7EB] p-3">{normalizeBusLocation(bus.location)}</td>
-                <td className="border border-[#E5E7EB] p-3">{bus.technicalStatus}</td>
-                <td className="border border-[#E5E7EB] p-3 text-[10px] text-[#6B7280]">{bus.notes || '-'}</td>
+                <td className="border border-[#E5E7EB] p-2 font-bold">{bus.operationalNumber}</td>
+                <td className="border border-[#E5E7EB] p-2">{bus.plateNumber}</td>
+                <td className="border border-[#E5E7EB] p-2 font-mono text-right" dir="ltr">{bus.serialNumber?.trim() || '—'}</td>
+                <td className="border border-[#E5E7EB] p-2 font-mono text-right break-all" dir="ltr">{bus.chassisNumber?.trim() || '—'}</td>
+                <td className="border border-[#E5E7EB] p-2">{bus.category}</td>
+                <td className="border border-[#E5E7EB] p-2">{bus.color || '-'}</td>
+                <td className="border border-[#E5E7EB] p-2 font-bold">{bus.seatsCount ? `${bus.seatsCount} مقعد` : '-'}</td>
+                <td className="border border-[#E5E7EB] p-2">{bus.model}</td>
+                <td className="border border-[#E5E7EB] p-2">{normalizeBusLocation(bus.location)}</td>
+                <td className="border border-[#E5E7EB] p-2">{bus.technicalStatus}</td>
+                <td className="border border-[#E5E7EB] p-2 text-[9px] text-[#6B7280]">{bus.notes || '-'}</td>
               </tr>
             ))}
           </tbody>
@@ -122,6 +126,10 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, subtitle, buses, 
                 <p className="text-[10px] text-[#6B7280] font-bold uppercase mb-1">اللون</p>
                 <p className="text-base font-bold text-[#111827]">{buses[0].color || '-'}</p>
               </div>
+              <div className="p-4 border border-[#E5E7EB] rounded-2xl">
+                <p className="text-[10px] text-[#6B7280] font-bold uppercase mb-1">الرقم التسلسلي</p>
+                <p className="text-base font-bold font-mono text-[#111827] text-right" dir="ltr">{buses[0].serialNumber?.trim() || '—'}</p>
+              </div>
             </div>
             <div className="space-y-4">
               <div className="p-4 border border-[#E5E7EB] rounded-2xl">
@@ -139,6 +147,10 @@ export const ReportTemplate: React.FC<ReportProps> = ({ title, subtitle, buses, 
               <div className="p-4 border border-[#E5E7EB] rounded-2xl bg-primary/[0.01]">
                 <p className="text-[10px] text-[#6B7280] font-bold uppercase mb-1">عدد المقاعد</p>
                 <p className="text-base font-bold text-primary">{buses[0].seatsCount ? `${buses[0].seatsCount} مقعد` : '-'}</p>
+              </div>
+              <div className="p-4 border border-[#E5E7EB] rounded-2xl">
+                <p className="text-[10px] text-[#6B7280] font-bold uppercase mb-1">رقم الهيكل</p>
+                <p className="text-base font-bold font-mono text-[#111827] text-right break-all" dir="ltr">{buses[0].chassisNumber?.trim() || '—'}</p>
               </div>
             </div>
           </div>
@@ -555,11 +567,13 @@ export const DashboardStatsReportTemplate: React.FC<{
         <h3 className="text-sm font-black text-slate-800 mb-3 border-r-4 border-indigo-600 pr-2">
           ثانياً: الكشف الميداني لأسطول الحافلات ومواقع تمركزها
         </h3>
-        <table className="w-full border-collapse border border-slate-300 text-[10px]">
+        <table className="w-full border-collapse border border-slate-300 text-[9px]">
           <thead>
             <tr className="bg-slate-100 text-slate-700">
               <th className="border border-slate-300 p-1.5 text-right">رقم التشغيل</th>
               <th className="border border-slate-300 p-1.5 text-right">رقم اللوحة</th>
+              <th className="border border-slate-300 p-1.5 text-right">الرقم التسلسلي</th>
+              <th className="border border-slate-300 p-1.5 text-right">رقم الهيكل</th>
               <th className="border border-slate-300 p-1.5 text-right">موقع العمل الحالي</th>
               <th className="border border-slate-300 p-1.5 text-right">الفئة / الموديل</th>
               <th className="border border-slate-300 p-1.5 text-center">الحالة الفنية</th>
@@ -574,6 +588,8 @@ export const DashboardStatsReportTemplate: React.FC<{
                 <tr key={bus.id} className="hover:bg-slate-50">
                   <td className="border border-slate-300 p-1.5 font-bold font-mono text-primary">{bus.operationalNumber}</td>
                   <td className="border border-slate-300 p-1.5 font-mono">{bus.plateNumber}</td>
+                  <td className="border border-slate-300 p-1.5 font-mono text-right" dir="ltr">{bus.serialNumber?.trim() || '—'}</td>
+                  <td className="border border-slate-300 p-1.5 font-mono text-right break-all" dir="ltr">{bus.chassisNumber?.trim() || '—'}</td>
                   <td className="border border-slate-300 p-1.5 font-bold text-slate-800">{normalizeBusLocation(bus.location)}</td>
                   <td className="border border-slate-300 p-1.5">{bus.category} ({bus.model || '—'})</td>
                   <td className="border border-slate-300 p-1.5 text-center font-bold">{bus.technicalStatus}</td>

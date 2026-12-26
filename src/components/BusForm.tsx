@@ -76,6 +76,8 @@ export const BusForm: React.FC<BusFormProps> = ({ bus, onSave, onClose }) => {
   const [formData, setFormData] = useState<Partial<Bus>>({
     operationalNumber: '',
     plateNumber: '',
+    serialNumber: '',
+    chassisNumber: '',
     category: '',
     model: '',
     manufacturer: '',
@@ -100,6 +102,8 @@ export const BusForm: React.FC<BusFormProps> = ({ bus, onSave, onClose }) => {
       }
       setFormData({
         ...bus,
+        serialNumber: bus.serialNumber != null ? String(bus.serialNumber) : '',
+        chassisNumber: bus.chassisNumber != null ? String(bus.chassisNumber) : '',
         notes: displayNotes
       });
       // Default to details tab when opening a new bus
@@ -108,6 +112,8 @@ export const BusForm: React.FC<BusFormProps> = ({ bus, onSave, onClose }) => {
       setFormData({
         operationalNumber: '',
         plateNumber: '',
+        serialNumber: '',
+        chassisNumber: '',
         category: '',
         model: '',
         manufacturer: '',
@@ -170,6 +176,8 @@ export const BusForm: React.FC<BusFormProps> = ({ bus, onSave, onClose }) => {
 
     onSave({
       ...formData,
+      serialNumber: formData.serialNumber != null ? String(formData.serialNumber).trim() : '',
+      chassisNumber: formData.chassisNumber != null ? String(formData.chassisNumber).trim() : '',
       seatsCount: formData.seatsCount ? Number(formData.seatsCount) : undefined,
       notes: finalNotes
     });
@@ -264,6 +272,30 @@ export const BusForm: React.FC<BusFormProps> = ({ bus, onSave, onClose }) => {
                     onChange={handleChange}
                     placeholder="مثال: أ ب ج 1234"
                     className="w-full p-2.5 bg-background border border-border rounded-xl outline-none focus:border-primary transition-all text-sm font-semibold"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-text-muted mr-1 uppercase">الرقم التسلسلي</label>
+                  <input 
+                    type="text"
+                    name="serialNumber"
+                    dir="ltr"
+                    value={formData.serialNumber ?? ''}
+                    onChange={handleChange}
+                    placeholder="مثال: 001234567"
+                    className="w-full p-2.5 bg-background border border-border rounded-xl outline-none focus:border-primary transition-all text-sm font-semibold font-mono text-right"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-text-muted mr-1 uppercase">رقم الهيكل</label>
+                  <input 
+                    type="text"
+                    name="chassisNumber"
+                    dir="ltr"
+                    value={formData.chassisNumber ?? ''}
+                    onChange={handleChange}
+                    placeholder="مثال: WDB9066571S123456"
+                    className="w-full p-2.5 bg-background border border-border rounded-xl outline-none focus:border-primary transition-all text-sm font-semibold font-mono text-right"
                   />
                 </div>
                 <div className="space-y-1">

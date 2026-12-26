@@ -7,10 +7,9 @@ import {
   FileDown, 
   Upload, 
   Download, 
-  MoreVertical,
+  MoreHorizontal,
   Edit,
   Trash2,
-  FileText,
   X,
   MapPin,
   CheckCircle2,
@@ -18,7 +17,8 @@ import {
   Wrench,
   XCircle,
   MinusCircle,
-  Users
+  Copy,
+  Check
 } from 'lucide-react';
 import type { Bus } from '../types';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
@@ -89,6 +89,60 @@ export const FleetList: React.FC<FleetListProps> = ({
     id: null,
     isAll: false
   });
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimeoutRef = useRef<number | null>(null);
+
+  React.useEffect(() => {
+    if (!openMenuId) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest('[data-bus-menu]')) {
+        setOpenMenuId(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuId]);
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyValue = async (value: string, key: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = value;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setCopiedKey(key);
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+      }
+      copyTimeoutRef.current = window.setTimeout(() => setCopiedKey(null), 1500);
+    } catch {
+      setCopiedKey(null);
+    }
+  };
 
   const filteredBuses = useMemo(() => {
     const searchLower = debouncedSearchTerm.toLowerCase();
@@ -145,41 +199,74 @@ export const FleetList: React.FC<FleetListProps> = ({
     return null;
   };
 
-  const getStatusBadge = (status: string) => {
-    const s = status || '';
+  const getStatusMeta = (status: string) => {
+    const s = (status || '').trim();
+    if (!s || s === 'غير محدد') {
+      return {
+        hasStatus: false,
+        barClass: 'bg-slate-200 dark:bg-slate-700',
+        className: 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+        icon: <MinusCircle className="w-3 h-3 shrink-0" />,
+        label: ''
+      };
+    }
     if (s.includes('ممتاز') || s.includes('جديد')) {
       return {
-        className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-        icon: <CheckCircle2 className="w-3.5 h-3.5" />,
-        label: s || 'ممتاز'
+        hasStatus: true,
+        barClass: 'bg-emerald-500',
+        className: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800',
+        icon: <CheckCircle2 className="w-3 h-3 shrink-0" />,
+        label: s
       };
     }
     if (s.includes('جيد')) {
       return {
-        className: 'bg-amber-50 text-amber-700 border-amber-200',
-        icon: <AlertCircle className="w-3.5 h-3.5" />,
-        label: s || 'جيد'
+        hasStatus: true,
+        barClass: 'bg-amber-500',
+        className: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800',
+        icon: <AlertCircle className="w-3 h-3 shrink-0" />,
+        label: s
       };
     }
     if (s.includes('صيانة')) {
       return {
-        className: 'bg-orange-50 text-orange-700 border-orange-200',
-        icon: <Wrench className="w-3.5 h-3.5" />,
-        label: s || 'تحت الصيانة'
+        hasStatus: true,
+        barClass: 'bg-orange-500',
+        className: 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/50 dark:text-orange-300 dark:border-orange-800',
+        icon: <Wrench className="w-3 h-3 shrink-0" />,
+        label: s
       };
     }
     if (s.includes('متوقف') || s.includes('عطل')) {
       return {
-        className: 'bg-red-50 text-red-700 border-red-200',
-        icon: <XCircle className="w-3.5 h-3.5" />,
-        label: s || 'متوقف'
+        hasStatus: true,
+        barClass: 'bg-red-500',
+        className: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800',
+        icon: <XCircle className="w-3 h-3 shrink-0" />,
+        label: s
       };
     }
     return {
-      className: 'bg-slate-50 text-slate-600 border-slate-200',
-      icon: <MinusCircle className="w-3.5 h-3.5" />,
-      label: s || 'غير محدد'
+      hasStatus: true,
+      barClass: 'bg-slate-400 dark:bg-slate-500',
+      className: 'bg-slate-50 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700',
+      icon: <MinusCircle className="w-3 h-3 shrink-0" />,
+      label: s
     };
+  };
+
+  const getPlateTokens = (plate: string) => {
+    const cleaned = (plate || '').trim().replace(/\s+/g, ' ');
+    if (!cleaned) return [];
+    const spaced = cleaned
+      .replace(/([\u0621-\u064A])(\d)/g, '$1 $2')
+      .replace(/(\d)([\u0621-\u064A])/g, '$1 $2')
+      .replace(/([A-Za-z])(\d)/g, '$1 $2')
+      .replace(/(\d)([A-Za-z])/g, '$1 $2')
+      .replace(/(^|\s)([\u0621-\u064A]{2,3})(?=\s|$)/g, (_, lead: string, letters: string) => {
+        return `${lead}${letters.split('').join(' ')}`;
+      });
+    return spaced.split(' ').filter(Boolean);
   };
 
   return (
@@ -381,154 +468,251 @@ export const FleetList: React.FC<FleetListProps> = ({
       </div>
 
       {/* Cards Grid Section */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <AnimatePresence>
           {paginatedBuses.map((bus, index) => {
-            const badge = getStatusBadge(bus.technicalStatus);
+            const statusMeta = getStatusMeta(bus.technicalStatus);
             const busColorHex = getBusColorHex(bus.color);
+            const plateTokens = getPlateTokens(bus.plateNumber);
+            const serialValue = bus.serialNumber?.trim() || '';
+            const chassisValue = bus.chassisNumber?.trim() || '';
+            const serialCopyKey = `${bus.id}-serial`;
+            const chassisCopyKey = `${bus.id}-chassis`;
+            const isMenuOpen = openMenuId === bus.id;
+            const metaItems: Array<{ key: string; content: React.ReactNode }> = [];
+            if (bus.model?.trim()) {
+              metaItems.push({ key: 'model', content: bus.model.trim() });
+            }
+            if (bus.category?.trim()) {
+              metaItems.push({ key: 'category', content: bus.category.trim() });
+            }
+            if (bus.color?.trim()) {
+              metaItems.push({
+                key: 'color',
+                content: (
+                  <span className="inline-flex items-center gap-1.5">
+                    {busColorHex && (
+                      <span
+                        aria-hidden="true"
+                        className="w-2.5 h-2.5 rounded-full border border-slate-300 dark:border-slate-600 shrink-0"
+                        style={{ backgroundColor: busColorHex }}
+                      />
+                    )}
+                    <span>{bus.color.trim()}</span>
+                  </span>
+                )
+              });
+            }
+            if (bus.seatsCount !== undefined && bus.seatsCount !== null) {
+              metaItems.push({
+                key: 'seats',
+                content: <span className="tabular-nums">{bus.seatsCount} مقعد</span>
+              });
+            }
+
             return (
               <motion.div
                 key={bus.id}
-                initial={{ opacity: 0, y: 20 }}
+                initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                transition={{ duration: 0.2, delay: Math.min(index * 0.015, 0.2) }}
-                className="group bg-surface rounded-2xl border border-border shadow-sm hover:shadow-xl transition-all overflow-hidden flex flex-col relative"
-                style={{ 
-                  borderColor: busColorHex ? `${busColorHex}40` : undefined,
-                  boxShadow: busColorHex ? `0 0 15px -3px ${busColorHex}15, 0 4px 6px -4px ${busColorHex}20` : undefined
-                }}
+                exit={{ opacity: 0, scale: 0.97 }}
+                transition={{ duration: 0.16, delay: Math.min(index * 0.012, 0.15) }}
+                className="group bg-surface rounded-2xl border border-border hover:border-slate-300 dark:hover:border-slate-700 hover:shadow-md transition-all flex flex-col relative"
               >
-                {/* Color Strip at top */}
-                {busColorHex && (
-                  <div 
-                    className="h-1.5 w-full absolute top-0 left-0" 
-                    style={{ backgroundColor: busColorHex }}
-                  />
-                )}
-                {/* Card Header - Main Info */}
-                <div className="p-4 bg-gradient-to-br from-primary/[0.03] to-transparent border-b border-border/50">
-                  <div className="flex justify-between items-start mb-3">
-                    <div className="flex flex-col">
-                      <span className="text-[10px] font-bold text-primary dark:text-emerald-400 uppercase tracking-wider mb-1">رقم التشغيل</span>
-                      <h3 className="text-lg font-bold text-slate-900 dark:text-white group-hover:text-primary transition-colors leading-none tracking-tight">
-                        {bus.operationalNumber}
-                      </h3>
+                {/* Technical Status Top Strip */}
+                <div
+                  aria-hidden="true"
+                  className={`h-1.5 w-full rounded-t-[15px] shrink-0 ${statusMeta.barClass}`}
+                />
+
+                {/* Card Body */}
+                <div className="p-4 sm:p-5 flex-1 flex flex-col gap-3">
+                  {/* Header: Operational Number + Larger Spaced Plate Number */}
+                  <div className="flex items-baseline justify-between gap-3">
+                    <h3
+                      className="text-[28px] font-extrabold text-slate-900 dark:text-white group-hover:text-primary transition-colors leading-none tracking-tight tabular-nums shrink-0"
+                      title={`رقم التشغيل: ${bus.operationalNumber}`}
+                    >
+                      {bus.operationalNumber}
+                    </h3>
+
+                    <div
+                      className="flex flex-wrap items-baseline justify-end gap-x-2 text-lg font-bold text-slate-800 dark:text-slate-100 leading-tight min-w-0"
+                      title={`رقم اللوحة: ${bus.plateNumber || '—'}`}
+                    >
+                      {plateTokens.length > 0 ? (
+                        plateTokens.map((token, tokenIdx) => {
+                          const isAscii = /^[\x00-\x7F]+$/.test(token);
+                          return (
+                            <span
+                              key={`${bus.id}-plate-${tokenIdx}`}
+                              dir={isAscii ? 'ltr' : undefined}
+                              className={isAscii ? 'font-mono tracking-[0.14em] tabular-nums' : 'tracking-normal'}
+                            >
+                              {token}
+                            </span>
+                          );
+                        })
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
                     </div>
-                    <span className={`
-                      inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border tracking-tight shadow-xs
-                      ${badge.className}
-                    `}>
-                      {badge.icon}
-                      <span>{badge.label}</span>
-                    </span>
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#FAF9F6] dark:bg-background border border-border rounded-lg shadow-xs">
-                      <FileText className="w-3.5 h-3.5 text-primary" />
-                      <span className="text-[11px] font-bold text-slate-900 dark:text-white font-mono">{bus.plateNumber}</span>
+                  {/* Field Location + Conditional Technical Status Badge */}
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-700 dark:text-slate-200 min-w-0">
+                      <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span className="truncate">{normalizeBusLocation(bus.location)}</span>
                     </div>
-                    {bus.category && (
-                      <div className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg shadow-xs">
-                        <span className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300">{bus.category}</span>
-                      </div>
+
+                    {statusMeta.hasStatus && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-bold border whitespace-nowrap shrink-0 ${statusMeta.className}`}
+                      >
+                        {statusMeta.icon}
+                        <span>{statusMeta.label}</span>
+                      </span>
                     )}
                   </div>
-                </div>
 
-                {/* Card Body - Details */}
-                <div className="p-4 flex-1 space-y-3">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300 uppercase">الموقع الميداني</span>
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                        <MapPin className="w-3.5 h-3.5 text-red-500 shrink-0" />
-                        <span className="truncate">{normalizeBusLocation(bus.location)}</span>
+                  {/* Serial & Chassis Row with Copy Buttons */}
+                  <div className="grid grid-cols-2 gap-4 pt-3 border-t border-border/60">
+                    <div className="min-w-0">
+                      <span className="block text-[11px] font-medium text-text-muted mb-1">الرقم التسلسلي</span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          dir="ltr"
+                          title={serialValue || '—'}
+                          className="text-[13px] font-semibold text-slate-900 dark:text-white font-mono tabular-nums truncate min-w-0"
+                        >
+                          {serialValue || '—'}
+                        </span>
+                        {serialValue && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyValue(serialValue, serialCopyKey)}
+                            title={copiedKey === serialCopyKey ? 'تم النسخ' : 'نسخ الرقم التسلسلي'}
+                            aria-label="نسخ الرقم التسلسلي"
+                            className="p-1 rounded text-slate-400 hover:text-primary hover:bg-primary/10 transition-colors shrink-0 cursor-pointer"
+                          >
+                            {copiedKey === serialCopyKey ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <div className="space-y-1">
-                      <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300 uppercase">الموديل</span>
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                        <span className="w-2 h-2 rounded-full bg-primary shrink-0" />
-                        <span className="truncate">{bus.model}</span>
+
+                    <div className="min-w-0">
+                      <span className="block text-[11px] font-medium text-text-muted mb-1">رقم الهيكل</span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          dir="ltr"
+                          title={chassisValue || '—'}
+                          className="text-[13px] font-semibold text-slate-900 dark:text-white font-mono tabular-nums truncate min-w-0"
+                        >
+                          {chassisValue || '—'}
+                        </span>
+                        {chassisValue && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyValue(chassisValue, chassisCopyKey)}
+                            title={copiedKey === chassisCopyKey ? 'تم النسخ' : 'نسخ رقم الهيكل'}
+                            aria-label="نسخ رقم الهيكل"
+                            className="p-1 rounded text-slate-400 hover:text-primary hover:bg-primary/10 transition-colors shrink-0 cursor-pointer"
+                          >
+                            {copiedKey === chassisCopyKey ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-border/40">
-                    <div className="space-y-1 min-w-0">
-                      <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300 uppercase">الرقم التسلسلي</span>
-                      <div
-                        dir="ltr"
-                        title={bus.serialNumber?.trim() || '—'}
-                        className="text-xs font-bold text-slate-900 dark:text-white font-mono truncate text-right"
-                      >
-                        {bus.serialNumber?.trim() || '—'}
-                      </div>
-                    </div>
-                    <div className="space-y-1 min-w-0">
-                      <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300 uppercase">رقم الهيكل</span>
-                      <div
-                        dir="ltr"
-                        title={bus.chassisNumber?.trim() || '—'}
-                        className="text-xs font-bold text-slate-900 dark:text-white font-mono truncate text-right"
-                      >
-                        {bus.chassisNumber?.trim() || '—'}
-                      </div>
-                    </div>
-                  </div>
-
-                  {(bus.color || (bus.seatsCount !== undefined && bus.seatsCount !== null)) && (
-                    <div className="pt-2 border-t border-border/40 space-y-2">
-                      {bus.color && (
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300">اللون</span>
-                          <span className="text-[11px] font-bold text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">{bus.color}</span>
-                        </div>
-                      )}
-                      {bus.seatsCount !== undefined && bus.seatsCount !== null && (
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300">عدد المقاعد</span>
-                          <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/40 px-2 py-0.5 rounded-md flex items-center gap-1">
-                            <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                            <span>{bus.seatsCount} مقعد</span>
-                          </span>
-                        </div>
-                      )}
+                  {/* Single Compact Metadata Row: Model · Category · Color · Seats */}
+                  {metaItems.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-slate-600 dark:text-slate-300 pt-1.5">
+                      {metaItems.map((item, idx) => (
+                        <React.Fragment key={item.key}>
+                          {idx > 0 && (
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                          )}
+                          <span className="whitespace-nowrap">{item.content}</span>
+                        </React.Fragment>
+                      ))}
                     </div>
                   )}
                 </div>
 
-                {/* Card Footer - Actions */}
-                <div className="p-3 bg-slate-50/50 border-t border-border/50 mt-auto flex items-center justify-between gap-2">
-                  <button 
+                {/* Compact Card Footer */}
+                <div className="px-4 sm:px-5 py-2.5 bg-slate-50/70 dark:bg-slate-900/40 border-t border-border/60 rounded-b-[15px] flex items-center justify-between gap-2">
+                  <button
+                    type="button"
                     onClick={() => onGenerateBusPdf(bus)}
-                    className="flex-1 flex items-center justify-center gap-2 px-3 py-2 bg-white text-primary border border-primary/20 rounded-xl hover:bg-primary hover:text-white transition-all text-[11px] font-black shadow-sm group/btn"
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-surface text-primary border border-primary/20 rounded-lg hover:bg-primary hover:text-white transition-colors text-xs font-bold whitespace-nowrap cursor-pointer"
                   >
-                    <FileDown className="w-3.5 h-3.5 group-hover/btn:scale-110 transition-transform" />
-                    تقرير PDF
+                    <FileDown className="w-4 h-4" />
+                    <span>تقرير PDF</span>
                   </button>
 
-                  {(canEdit && onEdit || isAdmin && onDelete) && (
+                  {((canEdit && onEdit) || (isAdmin && onDelete)) && (
                     <div className="flex items-center gap-1">
                       {canEdit && onEdit && (
-                        <button 
+                        <button
+                          type="button"
                           onClick={() => onEdit(bus)}
-                          className="p-2 text-text-muted hover:text-emerald-700 hover:bg-emerald-50 rounded-xl transition-all border border-transparent hover:border-emerald-200"
+                          className="p-2 text-text-muted hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition-colors cursor-pointer"
                           title="تعديل"
+                          aria-label="تعديل الحافلة"
                         >
                           <Edit className="w-4 h-4" />
                         </button>
                       )}
+
                       {isAdmin && onDelete && (
-                        <button 
-                          onClick={() => setDeleteModal({ isOpen: true, id: bus.id, name: bus.operationalNumber, isAll: false })}
-                          className="p-2 text-text-muted hover:text-red-600 hover:bg-red-50 rounded-xl transition-all border border-transparent hover:border-red-200"
-                          title="حذف"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="relative" data-bus-menu>
+                          <button
+                            type="button"
+                            onClick={() => setOpenMenuId(isMenuOpen ? null : bus.id)}
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuOpen}
+                            aria-label="خيارات أخرى"
+                            title="المزيد"
+                            className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                              isMenuOpen
+                                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                                : 'text-text-muted hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <MoreHorizontal className="w-4 h-4" />
+                          </button>
+
+                          {isMenuOpen && (
+                            <div
+                              role="menu"
+                              className="absolute left-0 bottom-full mb-1.5 min-w-[140px] bg-surface border border-border rounded-xl shadow-lg py-1 z-30"
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  setDeleteModal({ isOpen: true, id: bus.id, name: bus.operationalNumber, isAll: false });
+                                }}
+                                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>حذف الحافلة</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}

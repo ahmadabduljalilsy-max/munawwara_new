@@ -361,14 +361,14 @@ export const FleetList: React.FC<FleetListProps> = ({
             </button>
           </div>
           
-          <div className="flex items-center gap-2 px-1">
-            <span className="text-[10px] font-black text-text-muted/60 uppercase tracking-tighter">مجال البحث:</span>
+          <div className="flex flex-wrap items-center gap-2 px-1">
+            <span className="text-[13px] font-bold text-slate-600 dark:text-slate-300">مجال البحث:</span>
             <div className="flex flex-wrap gap-1.5">
               {['رقم التشغيل', 'رقم اللوحة', 'الرقم التسلسلي', 'رقم الهيكل', 'الموقع', 'الفئة'].map((field) => (
                 <span 
                   key={field}
-                  className={`text-[9px] px-2 py-0.5 rounded-full border transition-all ${
-                    searchTerm ? 'bg-primary/5 text-primary border-primary/20 font-black' : 'bg-slate-100 text-slate-500 border-slate-200 font-bold'
+                  className={`text-[13px] px-2 py-0.5 rounded-full border transition-all ${
+                    searchTerm ? 'bg-primary/10 text-primary border-primary/25 font-bold' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 font-medium'
                   }`}
                 >
                   {field}
@@ -561,14 +561,14 @@ export const FleetList: React.FC<FleetListProps> = ({
 
                   {/* Field Location + Conditional Technical Status Badge */}
                   <div className="flex items-center justify-between gap-2 min-w-0">
-                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-700 dark:text-slate-200 min-w-0">
-                      <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
+                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-800 dark:text-slate-100 min-w-0">
+                      <MapPin className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
                       <span className="truncate">{normalizeBusLocation(bus.location)}</span>
                     </div>
 
                     {statusMeta.hasStatus && (
                       <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-bold border whitespace-nowrap shrink-0 ${statusMeta.className}`}
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[13px] font-bold border whitespace-nowrap shrink-0 ${statusMeta.className}`}
                       >
                         {statusMeta.icon}
                         <span>{statusMeta.label}</span>
@@ -579,7 +579,7 @@ export const FleetList: React.FC<FleetListProps> = ({
                   {/* Serial & Chassis Row with Copy Buttons */}
                   <div className="grid grid-cols-2 gap-4 pt-3 border-t border-border/60">
                     <div className="min-w-0">
-                      <span className="block text-[11px] font-medium text-text-muted mb-1">الرقم التسلسلي</span>
+                      <span className="block text-[13px] font-medium text-slate-600 dark:text-slate-300 mb-0.5">الرقم التسلسلي</span>
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           dir="ltr"
@@ -594,7 +594,7 @@ export const FleetList: React.FC<FleetListProps> = ({
                             onClick={() => handleCopyValue(serialValue, serialCopyKey)}
                             title={copiedKey === serialCopyKey ? 'تم النسخ' : 'نسخ الرقم التسلسلي'}
                             aria-label="نسخ الرقم التسلسلي"
-                            className="p-1 rounded text-slate-400 hover:text-primary hover:bg-primary/10 transition-colors shrink-0 cursor-pointer"
+                            className="p-1 rounded text-slate-500 hover:text-primary hover:bg-primary/10 transition-colors shrink-0 cursor-pointer"
                           >
                             {copiedKey === serialCopyKey ? (
                               <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -607,7 +607,7 @@ export const FleetList: React.FC<FleetListProps> = ({
                     </div>
 
                     <div className="min-w-0">
-                      <span className="block text-[11px] font-medium text-text-muted mb-1">رقم الهيكل</span>
+                      <span className="block text-[13px] font-medium text-slate-600 dark:text-slate-300 mb-0.5">رقم الهيكل</span>
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           dir="ltr"
@@ -622,7 +622,7 @@ export const FleetList: React.FC<FleetListProps> = ({
                             onClick={() => handleCopyValue(chassisValue, chassisCopyKey)}
                             title={copiedKey === chassisCopyKey ? 'تم النسخ' : 'نسخ رقم الهيكل'}
                             aria-label="نسخ رقم الهيكل"
-                            className="p-1 rounded text-slate-400 hover:text-primary hover:bg-primary/10 transition-colors shrink-0 cursor-pointer"
+                            className="p-1 rounded text-slate-500 hover:text-primary hover:bg-primary/10 transition-colors shrink-0 cursor-pointer"
                           >
                             {copiedKey === chassisCopyKey ? (
                               <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -637,7 +637,7 @@ export const FleetList: React.FC<FleetListProps> = ({
 
                   {/* Single Compact Metadata Row: Model · Category · Color · Seats */}
                   {metaItems.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-slate-600 dark:text-slate-300 pt-1.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] font-medium text-slate-700 dark:text-slate-200 pt-1.5">
                       {metaItems.map((item, idx) => (
                         <React.Fragment key={item.key}>
                           {idx > 0 && (

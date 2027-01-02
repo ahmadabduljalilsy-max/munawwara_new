@@ -59,7 +59,13 @@ import {
   LabelList
 } from 'recharts';
 import type { Bus as BusType, Worker as WorkerType, DriverResponse, CompanyDriver } from '../types';
-import { normalizeBusLocation } from '../lib/locationUtils';
+import {
+  normalizeBusLocation,
+  isBusInMaintenance,
+  calculateReadinessRate,
+  formatReadinessRate,
+  getUnifiedBusLocationCounts
+} from '../lib/locationUtils';
 import {
   resolveDriverType,
   getDriverClassification,
@@ -68,7 +74,8 @@ import {
   isDriverEndedInMonitoring,
   DEFAULT_EXIT_REENTRY_REMINDER_DAYS,
   normalizeReminderDays,
-  isDriverVisaNeedingAttention
+  isDriverVisaNeedingAttention,
+  getExitReentryVisaInfo
 } from '../lib/driverUtils';
 import { DmtcLogo } from './DmtcLogo';
 import { DashboardSkeleton, useDelayedLoading } from './Skeleton';
@@ -330,25 +337,40 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onNavigateToDrivers,
   onNavigateToExpiringVisas,
   onNavigateToFleet,
-  onNavigateToReports
+  onNavigateToReports,
+  onNavigateToLocations
 }) => {
   const showSkeleton = useDelayedLoading(isLoading, 200);
   const totalBuses = buses.length;
   const effectiveReminderDays = normalizeReminderDays(reminderDays);
-  const expiringVisaCount = React.useMemo(() => {
-    return companyDrivers.filter(d => isDriverVisaNeedingAttention(d, workers, effectiveReminderDays)).length;
+  const expiringVisaDrivers = React.useMemo(() => {
+    return companyDrivers
+      .filter(d => isDriverVisaNeedingAttention(d, workers, effectiveReminderDays))
+      .map(driver => ({
+        driver,
+        visaInfo: getExitReentryVisaInfo(driver, effectiveReminderDays)
+      }))
+      .sort((a, b) => {
+        const daysA = a.visaInfo.daysRemaining ?? Number.POSITIVE_INFINITY;
+        const daysB = b.visaInfo.daysRemaining ?? Number.POSITIVE_INFINITY;
+        return daysA - daysB;
+      });
   }, [companyDrivers, workers, effectiveReminderDays]);
+  const expiringVisaCount = expiringVisaDrivers.length;
   const [copiedResponseLink, setCopiedResponseLink] = useState(false);
   const [chartTab, setChartTab] = useState<'year' | 'brand'>('year');
+  const [activePathTooltip, setActivePathTooltip] = useState<string | null>(null);
   const [selectedLocation, setSelectedLocation] = useState<string | null>(null);
   const [modalSearch, setModalSearch] = useState('');
   const [modalCategoryFilter, setModalCategoryFilter] = useState('');
   const [modalStatusFilter, setModalStatusFilter] = useState('');
-  const [activeDashboardTab, setActiveDashboardTab] = useState<'overview' | 'drivers' | 'fleet' | 'locations'>('overview');
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const exportMenuRef = React.useRef<HTMLDivElement | null>(null);
-  const [showReadinessInfo, setShowReadinessInfo] = useState(false);
-  const [activePathTooltip, setActivePathTooltip] = useState<string | null>(null);
+  const panelListMeasureRef = React.useRef<HTMLDivElement | null>(null);
+  const [panelVisibleCount, setPanelVisibleCount] = useState<number>(5);
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
 
   React.useEffect(() => {
     if (!isExportMenuOpen) return;
@@ -489,13 +511,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
 
 
-  // Stats by Location
+  // Stats by Location (canonical helper shared with Operational Reports)
   const locationCounts = React.useMemo(() => {
-    return buses.reduce((acc: any, bus) => {
-      const loc = normalizeBusLocation(bus.location);
-      acc[loc] = (acc[loc] || 0) + 1;
-      return acc;
-    }, {});
+    return getUnifiedBusLocationCounts(buses);
   }, [buses]);
 
   const locationData = React.useMemo(() => {
@@ -667,41 +685,65 @@ export const Dashboard: React.FC<DashboardProps> = ({
   ].filter(s => s.value > 0);
 
   // Stats by Model Year
-  const modelCounts = buses.reduce((acc: any, bus) => {
-    acc[bus.model] = (acc[bus.model] || 0) + 1;
-    return acc;
-  }, {});
-  const modelData = Object.keys(modelCounts)
-    .map(year => ({ year, count: modelCounts[year] }))
-    .sort((a, b) => Number(a.year) - Number(b.year));
+  const modelData = React.useMemo(() => {
+    const counts: Record<string, number> = {};
+    buses.forEach((bus) => {
+      const year = String(bus.model ?? '').trim() || 'غير محدد';
+      counts[year] = (counts[year] || 0) + 1;
+    });
+    return Object.keys(counts)
+      .map(year => ({ year, count: counts[year] }))
+      .sort((a, b) => {
+        if (a.year === 'غير محدد') return 1;
+        if (b.year === 'غير محدد') return -1;
+        const numA = Number(a.year);
+        const numB = Number(b.year);
+        const isNumA = !Number.isNaN(numA) && numA > 0;
+        const isNumB = !Number.isNaN(numB) && numB > 0;
+        if (isNumA && isNumB) return numA - numB;
+        if (isNumA) return -1;
+        if (isNumB) return 1;
+        return a.year.localeCompare(b.year, 'ar');
+      });
+  }, [buses]);
 
   // Stats by Manufacturer
   const manufacturerData = React.useMemo(() => {
-    const counts = buses.reduce((acc: any, bus) => {
-      const brand = bus.manufacturer || 'غير محدد';
-      acc[brand] = (acc[brand] || 0) + 1;
-      return acc;
-    }, {});
-    
+    const counts: Record<string, number> = {};
+    buses.forEach((bus) => {
+      const brand = String(bus.manufacturer ?? '').trim() || 'غير محدد';
+      counts[brand] = (counts[brand] || 0) + 1;
+    });
+
     return Object.keys(counts)
       .map(name => ({ name, count: counts[name] }))
-      .sort((a, b) => b.count - a.count);
+      .sort((a, b) => {
+        if (a.name === 'غير محدد') return 1;
+        if (b.name === 'غير محدد') return -1;
+        return b.count - a.count;
+      });
   }, [buses]);
 
   // Active and Maintenance Bus counts linked directly to live buses data
   const activeBusesCount = React.useMemo(() => {
     return buses.filter(b => {
       const status = b.technicalStatus || '';
-      return !status.includes('صيانة') && !status.includes('متوقف') && !status.includes('عطل');
+      return !isBusInMaintenance(status);
     }).length;
   }, [buses]);
 
-  const maintenanceBusesCount = React.useMemo(() => {
-    return buses.filter(b => {
-      const status = b.technicalStatus || '';
-      return status.includes('صيانة') || status.includes('متوقف') || status.includes('عطل');
-    }).length;
+  const maintenanceBuses = React.useMemo(() => {
+    return buses
+      .filter(b => isBusInMaintenance(b.technicalStatus))
+      .slice()
+      .sort((a, b) => {
+        const numA = String(a.operationalNumber || '').trim();
+        const numB = String(b.operationalNumber || '').trim();
+        return numA.localeCompare(numB, 'ar', { numeric: true });
+      });
   }, [buses]);
+
+  const maintenanceBusesCount = maintenanceBuses.length;
 
   // Model distribution by location state & logic
   const [modelLocationFilter, setModelLocationFilter] = useState<string>('all');
@@ -766,26 +808,55 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   // Model and fleet age stats
   const fleetAgeStats = React.useMemo(() => {
-    if (buses.length === 0) {
-      return { avgAge: 0, mostCommonBrand: 'غير محدد', newest: 'غير محدد', oldest: 'غير محدد', avgYear: 0 };
-    }
-    
     const currentYear = new Date().getFullYear();
+    if (buses.length === 0) {
+      return {
+        avgAge: 0,
+        mostCommonBrand: 'غير محدد',
+        newest: 'غير محدد',
+        oldest: 'غير محدد',
+        avgYear: 0,
+        currentYear,
+        validCount: 0,
+        newCount: 0,
+        midCount: 0,
+        oldCount: 0,
+        newPct: 0,
+        midPct: 0,
+        oldPct: 0
+      };
+    }
+
     const years = buses
-      .map(b => parseInt(b.model, 10))
+      .map(b => parseInt(String(b.model ?? '').trim(), 10))
       .filter(y => !isNaN(y) && y > 1900 && y <= currentYear + 1);
 
-    const newest = years.length > 0 ? Math.max(...years) : 'غير معروف';
-    const oldest = years.length > 0 ? Math.min(...years) : 'غير معروف';
-    
+    const validCount = years.length;
+    const newest = validCount > 0 ? Math.max(...years) : 'غير معروف';
+    const oldest = validCount > 0 ? Math.min(...years) : 'غير معروف';
+
     const sumYears = years.reduce((sum, val) => sum + val, 0);
-    const avgYear = years.length > 0 ? Math.round(sumYears / years.length) : 0;
+    const avgYear = validCount > 0 ? Math.round(sumYears / validCount) : 0;
     const avgAge = avgYear > 0 ? Math.max(0, currentYear - avgYear) : 0;
+
+    let newCount = 0;
+    let midCount = 0;
+    let oldCount = 0;
+    years.forEach(y => {
+      const age = Math.max(0, currentYear - y);
+      if (age <= 3) newCount++;
+      else if (age <= 7) midCount++;
+      else oldCount++;
+    });
+
+    const newPct = validCount > 0 ? Math.round((newCount / validCount) * 100) : 0;
+    const midPct = validCount > 0 ? Math.round((midCount / validCount) * 100) : 0;
+    const oldPct = validCount > 0 ? Math.round((oldCount / validCount) * 100) : 0;
 
     // Brand counts
     const brands: { [key: string]: number } = {};
     buses.forEach(b => {
-      const brand = b.manufacturer || 'غير محدد';
+      const brand = String(b.manufacturer ?? '').trim() || 'غير محدد';
       brands[brand] = (brands[brand] || 0) + 1;
     });
     let mostCommonBrand = 'غير محدد';
@@ -797,12 +868,25 @@ export const Dashboard: React.FC<DashboardProps> = ({
       }
     });
 
-    return { avgAge, newest, oldest, mostCommonBrand, avgYear };
+    return {
+      avgAge,
+      newest,
+      oldest,
+      mostCommonBrand,
+      avgYear,
+      currentYear,
+      validCount,
+      newCount,
+      midCount,
+      oldCount,
+      newPct,
+      midPct,
+      oldPct
+    };
   }, [buses]);
 
-  const readinessScore = totalBuses > 0 
-    ? Math.round(((totalBuses - maintenanceBusesCount) / totalBuses) * 100) 
-    : 100;
+  const readinessScore = calculateReadinessRate(totalBuses, maintenanceBusesCount);
+  const readinessScoreText = formatReadinessRate(readinessScore);
 
   const statsCards = [
     { 
@@ -822,7 +906,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       color: 'text-emerald-600 dark:text-emerald-400', 
       valueColor: 'text-emerald-600 dark:text-emerald-400',
       bg: 'bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/50', 
-      trend: `جاهزة وتعمل (${totalBuses > 0 ? Math.round((activeBusesCount / totalBuses) * 100) : 0}%)`,
+      trend: `جاهزة وتعمل (${readinessScoreText}%)`,
       trendColor: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40'
     },
     { 
@@ -874,40 +958,71 @@ export const Dashboard: React.FC<DashboardProps> = ({
     Boolean(profile?.canSubmitDriverResponses)
   );
 
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      setIsDesktopViewport(window.innerWidth >= 1024);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  React.useEffect(() => {
+    if (!isDesktopViewport) {
+      setPanelVisibleCount(5);
+      return;
+    }
+    const el = panelListMeasureRef.current;
+    if (!el) return;
+    const ROW_HEIGHT = 50;
+    const updateCount = () => {
+      const h = el.clientHeight;
+      if (h > 0) {
+        setPanelVisibleCount(Math.max(1, Math.floor(h / ROW_HEIGHT)));
+      }
+    };
+    updateCount();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateCount);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateCount);
+    return () => window.removeEventListener('resize', updateCount);
+  }, [isDesktopViewport, expiringVisaCount, showSkeleton]);
+
   if (showSkeleton) {
     return <DashboardSkeleton />;
   }
 
-  const dashboardTabs: Array<{
-    id: 'overview' | 'drivers' | 'fleet' | 'locations';
-    label: string;
-    count?: number;
-  }> = [
-    { id: 'overview', label: 'نظرة عامة' },
-    { id: 'drivers', label: 'السائقون', count: driverStats.total },
-    { id: 'fleet', label: 'الأسطول', count: totalBuses },
-    { id: 'locations', label: 'المواقع', count: locationData.length }
-  ];
-
   const selectedNationalityRecord = selectedNationalityKey
     ? currentNationalityList.find(n => n.nationality === selectedNationalityKey) || null
     : null;
+  const visibleExpiringVisas = expiringVisaDrivers.slice(0, panelVisibleCount);
+  const visibleMaintenanceBuses = maintenanceBuses.slice(0, panelVisibleCount);
+  const visibleTopLocations = locationData.slice(0, panelVisibleCount);
+  const maxLocationCount = locationData[0]?.value || 1;
+  const isAdmin = profile?.role === 'admin';
 
   return (
-    <div className="space-y-4 pb-6 text-right overflow-x-clip" dir="rtl">
-      {/* Compact Desktop Header + Single Consolidated Export Button */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-xl font-black text-slate-900 dark:text-white tracking-tight font-cairo leading-snug">
+    <div
+      className="space-y-6 pb-8 min-w-0 text-right overflow-x-clip"
+      dir="rtl"
+    >
+      {/* Above-the-Fold Top Summary (Unchanged Layout & Order) */}
+      <div className="flex flex-col gap-2.5 xl:gap-3 lg:h-[calc(100vh-116px)] lg:min-h-[600px] lg:overflow-hidden">
+      {/* 1. Compact Header Row: Title + Announcement + Consolidated Export */}
+      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 shrink-0">
+        <div className="flex flex-wrap sm:flex-nowrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+          <h2 className="text-lg xl:text-xl font-black text-slate-900 dark:text-white tracking-tight font-cairo leading-tight whitespace-nowrap">
             لوحة القيادة والمتابعة
           </h2>
-          <p className="text-xs font-medium text-slate-600 dark:text-slate-400">
-            متابعة الأسطول والسائقين ومواقع العمل الميدانية
-            <span className="mx-1.5" aria-hidden="true">·</span>
+          <span className="text-[13px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+            <span className="hidden sm:inline mx-1 text-slate-400 dark:text-slate-500" aria-hidden="true">·</span>
             <span className={isOnline ? 'text-emerald-700 dark:text-emerald-400 font-bold' : 'text-amber-700 dark:text-amber-400 font-bold'}>
-              {isOnline ? 'متزامن لحظياً' : 'وضع مؤقت (غير متصل)'}
+              {isOnline ? 'متزامن لحظياً' : 'وضع مؤقت'}
             </span>
-          </p>
+          </span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -916,7 +1031,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               id="open-announcement-btn"
               type="button"
               onClick={onOpenAnnouncement}
-              className="min-h-[40px] px-3.5 py-2 bg-surface hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-border rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="min-h-[38px] px-3.5 py-1.5 bg-surface hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-border rounded-xl text-[13px] font-bold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
               title="عرض بيان وتوجيهات إدارة مكتب التشغيل"
             >
               <Award className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
@@ -924,14 +1039,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
           )}
 
-          {/* Single Consolidated Export Dropdown for ALL Tabs */}
+          {/* Single Consolidated Export Dropdown */}
           <div className="relative" ref={exportMenuRef}>
             <button
               type="button"
               onClick={() => setIsExportMenuOpen(prev => !prev)}
               aria-expanded={isExportMenuOpen}
               aria-haspopup="menu"
-              className="min-h-[40px] px-4 py-2 bg-[#0A1A33] hover:bg-[#13294b] text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[38px] px-4 py-1.5 bg-[#0A1A33] hover:bg-[#13294b] text-white rounded-xl text-[13px] font-bold transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Download className="w-4 h-4 shrink-0" />
               <span>تصدير</span>
@@ -950,13 +1065,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   dir="rtl"
                 >
                   <div className="px-4 py-2.5 border-b border-border bg-slate-50/70 dark:bg-slate-900/60">
-                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                    <span className="text-[13px] font-bold text-slate-700 dark:text-slate-200">
                       تصدير التقارير والملفات
                     </span>
                   </div>
 
                   <div className="p-1.5 space-y-1">
-                    {activeDashboardTab === 'fleet' && modelLocationFilter !== 'all' && (
+                    {modelLocationFilter !== 'all' && (
                       <button
                         type="button"
                         role="menuitem"
@@ -965,10 +1080,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       >
                         <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                         <div className="min-w-0">
-                          <span className="block text-xs font-bold text-slate-900 dark:text-white">
+                          <span className="block text-[13px] font-bold text-slate-900 dark:text-white">
                             موديلات موقع «{modelsInSelectedLocation.selectedLocationName}» (Excel)
                           </span>
-                          <span className="block text-[11px] text-slate-600 dark:text-slate-400">
+                          <span className="block text-[13px] text-slate-600 dark:text-slate-300">
                             الموديلات والأنواع وأعداد الحافلات للموقع المحدد
                           </span>
                         </div>
@@ -983,10 +1098,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     >
                       <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                       <div className="min-w-0">
-                        <span className="block text-xs font-bold text-slate-900 dark:text-white">
+                        <span className="block text-[13px] font-bold text-slate-900 dark:text-white">
                           المواقع والموديلات والأنواع — شامل (Excel)
                         </span>
-                        <span className="block text-[11px] text-slate-600 dark:text-slate-400">
+                        <span className="block text-[13px] text-slate-600 dark:text-slate-300">
                           تقرير تفصيلي لكافة المواقع ({availableLocationsForModels.length} موقع)
                         </span>
                       </div>
@@ -1000,10 +1115,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     >
                       <FileSpreadsheet className="w-4 h-4 text-primary shrink-0 mt-0.5" />
                       <div className="min-w-0">
-                        <span className="block text-xs font-bold text-slate-900 dark:text-white">
+                        <span className="block text-[13px] font-bold text-slate-900 dark:text-white">
                           التقرير الإحصائي الشامل للأسطول (Excel)
                         </span>
-                        <span className="block text-[11px] text-slate-600 dark:text-slate-400">
+                        <span className="block text-[13px] text-slate-600 dark:text-slate-300">
                           الملخص العام · المواقع · الموديلات · تفاصيل الأسطول
                         </span>
                       </div>
@@ -1021,10 +1136,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       >
                         <FileText className="w-4 h-4 text-[#2563EB] dark:text-sky-400 shrink-0 mt-0.5" />
                         <div className="min-w-0">
-                          <span className="block text-xs font-bold text-slate-900 dark:text-white">
+                          <span className="block text-[13px] font-bold text-slate-900 dark:text-white">
                             التقرير التشغيلي الشامل (Word .docx)
                           </span>
-                          <span className="block text-[11px] text-slate-600 dark:text-slate-400">
+                          <span className="block text-[13px] text-slate-600 dark:text-slate-300">
                             وثيقة رسمية متكاملة · مدير النظام فقط
                           </span>
                         </div>
@@ -1038,1357 +1153,1535 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       </div>
 
-      {/* 4-Tab Navigation Bar */}
-      <div
-        role="tablist"
-        aria-label="أقسام الصفحة الرئيسية"
-        className="flex items-center gap-1 border-b border-border overflow-x-auto scrollbar-none"
-      >
-        {dashboardTabs.map((tab) => {
-          const isActive = activeDashboardTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              onClick={() => setActiveDashboardTab(tab.id)}
-              className={`min-h-[42px] px-4 py-2 text-sm font-bold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer flex items-center gap-2 ${
-                isActive
-                  ? 'border-[#0A1A33] dark:border-sky-400 text-[#0A1A33] dark:text-white'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <span>{tab.label}</span>
-              {tab.count !== undefined && (
-                <span className={`font-mono tabular-nums text-xs ${isActive ? 'text-primary dark:text-sky-300' : 'text-slate-500 dark:text-slate-400'}`}>
-                  {tab.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* ============================================================== */}
-      {/* Tab 1: نظرة عامة (مصممة لتظهر كاملة بدون تمرير على الكمبيوتر)   */}
-      {/* ============================================================== */}
-      {activeDashboardTab === 'overview' && (
-        <div role="tabpanel" className="space-y-4">
-          {/* Exit & Re-entry Visa Expiry Alert Banner (يظهر فقط عند وجود حالات) */}
-          {expiringVisaCount > 0 && profile?.role === 'admin' && (
-            <motion.div
-              initial={{ opacity: 0, y: -4 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.16 }}
-              className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
-                <span className="text-xs sm:text-sm font-bold text-amber-950 dark:text-amber-100">
-                  تأشيرات خروج وعودة تنتهي خلال <span dir="ltr" className="font-mono tabular-nums">{effectiveReminderDays}</span> أيام
-                  <span className="mx-2 text-amber-600 dark:text-amber-400" aria-hidden="true">·</span>
-                  <span dir="ltr" className="font-mono tabular-nums font-black text-amber-900 dark:text-amber-200">
-                    {expiringVisaCount} {expiringVisaCount === 1 ? 'حالة' : 'حالات'}
-                  </span>
-                </span>
-              </div>
-
-              {onNavigateToExpiringVisas && (
-                <button
-                  type="button"
-                  onClick={onNavigateToExpiringVisas}
-                  className="min-h-[36px] px-4 py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  عرض
-                </button>
-              )}
-            </motion.div>
-          )}
-
-          {/* 4 Main Clickable Overview KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* Card 1: الأسطول */}
-            <button
-              type="button"
-              onClick={() => setActiveDashboardTab('fleet')}
-              className="bg-surface p-5 rounded-xl border border-border hover:border-primary/50 text-right flex flex-col justify-between gap-3 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-            >
-              <div className="flex items-center justify-between gap-2 w-full">
-                <span className="text-sm font-bold text-slate-700 dark:text-slate-300">الأسطول</span>
-                <Bus className="w-5 h-5 text-primary dark:text-sky-400 shrink-0" />
-              </div>
-              <div className="text-3xl font-black font-mono tabular-nums text-slate-900 dark:text-white leading-none">
-                <AnimatedNumber value={totalBuses} />
-              </div>
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 pt-2 border-t border-border/60 w-full">
-                <span className="truncate font-medium">
-                  جاهزة <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">{activeBusesCount}</span>
-                  {' · '}
-                  صيانة <span className="font-mono tabular-nums font-bold text-rose-700 dark:text-rose-400">{maintenanceBusesCount}</span>
-                </span>
-                <span className="text-primary dark:text-sky-400 font-bold whitespace-nowrap shrink-0 group-hover:underline">عرض ←</span>
-              </div>
-            </button>
-
-            {/* Card 2: السائقون */}
-            <button
-              type="button"
-              onClick={() => setActiveDashboardTab('drivers')}
-              className="bg-surface p-5 rounded-xl border border-border hover:border-indigo-400 text-right flex flex-col justify-between gap-3 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/40"
-            >
-              <div className="flex items-center justify-between gap-2 w-full">
-                <span className="text-sm font-bold text-slate-700 dark:text-slate-300">السائقون</span>
-                <Users className="w-5 h-5 text-indigo-700 dark:text-indigo-400 shrink-0" />
-              </div>
-              <div className="text-3xl font-black font-mono tabular-nums text-slate-900 dark:text-white leading-none">
-                <AnimatedNumber value={driverStats.total} />
-              </div>
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 pt-2 border-t border-border/60 w-full">
-                <span className="truncate font-medium">
-                  نشط <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">{driverStats.active}</span>
-                  {' · '}
-                  عمال الرقابة <span className="font-mono tabular-nums font-bold text-indigo-700 dark:text-indigo-300">{workersCount || workers.length}</span>
-                </span>
-                <span className="text-indigo-700 dark:text-indigo-400 font-bold whitespace-nowrap shrink-0 group-hover:underline">عرض ←</span>
-              </div>
-            </button>
-
-            {/* Card 3: حافلات في الصيانة */}
-            <button
-              type="button"
-              onClick={() => {
-                if (onNavigateToFleet) {
-                  onNavigateToFleet();
-                } else {
-                  setActiveDashboardTab('fleet');
-                }
-              }}
-              className="bg-surface p-5 rounded-xl border border-border hover:border-rose-400 text-right flex flex-col justify-between gap-3 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/40"
-            >
-              <div className="flex items-center justify-between gap-2 w-full">
-                <span className="text-sm font-bold text-slate-700 dark:text-slate-300">حافلات في الصيانة</span>
-                <Wrench className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" />
-              </div>
-              <div className={`text-3xl font-black font-mono tabular-nums leading-none ${maintenanceBusesCount > 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
-                <AnimatedNumber value={maintenanceBusesCount} />
-              </div>
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 pt-2 border-t border-border/60 w-full">
-                <span className="truncate font-medium">
-                  الجاهزية <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">{readinessScore}%</span>
-                  {' · '}
-                  {maintenanceBusesCount > 0 ? `من أصل ${totalBuses}` : 'جاهزية كاملة'}
-                </span>
-                <span className="text-rose-700 dark:text-rose-400 font-bold whitespace-nowrap shrink-0 group-hover:underline">عرض ←</span>
-              </div>
-            </button>
-
-            {/* Card 4: المواقع */}
-            <button
-              type="button"
-              onClick={() => setActiveDashboardTab('locations')}
-              className="bg-surface p-5 rounded-xl border border-border hover:border-amber-400 text-right flex flex-col justify-between gap-3 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/40"
-            >
-              <div className="flex items-center justify-between gap-2 w-full">
-                <span className="text-sm font-bold text-slate-700 dark:text-slate-300">المواقع</span>
-                <MapPin className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
-              </div>
-              <div className="text-3xl font-black font-mono tabular-nums text-slate-900 dark:text-white leading-none">
-                <AnimatedNumber value={Object.keys(locationCounts).length} />
-              </div>
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 pt-2 border-t border-border/60 w-full">
-                <span className="truncate font-medium" title={topLocation}>
-                  الأكثر: <span className="font-bold text-slate-900 dark:text-white">{topLocation}</span>
-                </span>
-                <span className="text-amber-700 dark:text-amber-400 font-bold whitespace-nowrap shrink-0 group-hover:underline">عرض ←</span>
-              </div>
-            </button>
+      {/* 2. Single-Line Exit & Re-entry Visa Expiry Alert Banner (hidden when empty or non-admin) */}
+      {expiringVisaCount > 0 && isAdmin && (
+        <motion.div
+          initial={{ opacity: 0, y: -4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.16 }}
+          className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-xl px-4 py-2 flex items-center justify-between gap-3 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+            <span className="text-[13px] font-bold text-amber-950 dark:text-amber-100 truncate">
+              تأشيرات خروج وعودة تنتهي خلال <span dir="ltr" className="font-mono tabular-nums">{effectiveReminderDays}</span> أيام
+              <span className="mx-1.5 text-amber-600 dark:text-amber-400" aria-hidden="true">·</span>
+              <span dir="ltr" className="font-mono tabular-nums font-black text-amber-900 dark:text-amber-200">
+                {expiringVisaCount}
+              </span>{' '}
+              {expiringVisaCount === 1 ? 'حالة' : 'حالات'}
+            </span>
           </div>
 
-          {/* Primary Action Strip: Driver Response Form + Readiness Info */}
-          <div className="bg-surface px-5 py-4 rounded-xl border border-border flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              {canAccessDriverResponse ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onOpenResponsePage) {
-                        onOpenResponsePage();
-                      } else {
-                        window.location.search = '?action=driver-response';
-                      }
-                    }}
-                    className="min-h-[42px] px-5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs sm:text-sm font-bold transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
-                  >
-                    <Navigation className="w-4 h-4 shrink-0" />
-                    <span>نموذج تسجيل رد وحركة السائق</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCopyResponseLink}
-                    className="min-h-[42px] px-3.5 py-2.5 bg-background hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-border rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
-                    title="نسخ رابط نموذج رد السائق"
-                    aria-label="نسخ رابط نموذج رد السائق"
-                  >
-                    {copiedResponseLink ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-                    <span>{copiedResponseLink ? 'تم النسخ' : 'نسخ الرابط'}</span>
-                  </button>
-                </>
-              ) : (
-                <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                  اختر أي بطاقة أعلاه أو أحد التبويبات لاستعراض التفاصيل الكاملة.
+          {onNavigateToExpiringVisas && (
+            <button
+              type="button"
+              onClick={onNavigateToExpiringVisas}
+              className="min-h-[30px] px-3.5 py-1 bg-amber-700 hover:bg-amber-800 text-white rounded-lg text-[13px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              عرض
+            </button>
+          )}
+        </motion.div>
+      )}
+
+      {/* 3. Four Clickable KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 xl:gap-3 shrink-0">
+        {/* Card 1: الأسطول */}
+        <button
+          type="button"
+          onClick={onNavigateToFleet}
+          className="bg-surface px-4 py-3 xl:py-3.5 rounded-xl border border-border hover:border-primary/50 text-right flex flex-col justify-between gap-2 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        >
+          <div className="flex items-center justify-between gap-2 w-full">
+            <span className="text-[14px] font-bold text-slate-700 dark:text-slate-200">الأسطول</span>
+            <Bus className="w-4 h-4 text-primary dark:text-sky-400 shrink-0" />
+          </div>
+          <div className="text-2xl xl:text-[28px] font-black font-mono tabular-nums text-slate-900 dark:text-white leading-none" dir="ltr">
+            <AnimatedNumber value={totalBuses} />
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[13px] text-slate-700 dark:text-slate-300 pt-1.5 border-t border-border/60 w-full">
+            <span className="truncate font-medium">
+              جاهزة <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400" dir="ltr">{activeBusesCount}</span>
+              {' · '}
+              صيانة <span className="font-mono tabular-nums font-bold text-rose-700 dark:text-rose-400" dir="ltr">{maintenanceBusesCount}</span>
+            </span>
+            <span className="text-primary dark:text-sky-400 font-bold whitespace-nowrap shrink-0 group-hover:underline">عرض ←</span>
+          </div>
+        </button>
+
+        {/* Card 2: السائقون */}
+        <button
+          type="button"
+          onClick={onNavigateToDrivers}
+          className="bg-surface px-4 py-3 xl:py-3.5 rounded-xl border border-border hover:border-indigo-400 text-right flex flex-col justify-between gap-2 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/40"
+        >
+          <div className="flex items-center justify-between gap-2 w-full">
+            <span className="text-[14px] font-bold text-slate-700 dark:text-slate-200">السائقون</span>
+            <Users className="w-4 h-4 text-indigo-700 dark:text-indigo-400 shrink-0" />
+          </div>
+          <div className="text-2xl xl:text-[28px] font-black font-mono tabular-nums text-slate-900 dark:text-white leading-none" dir="ltr">
+            <AnimatedNumber value={driverStats.total} />
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[13px] text-slate-700 dark:text-slate-300 pt-1.5 border-t border-border/60 w-full">
+            <span className="truncate font-medium">
+              نشط <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400" dir="ltr">{driverStats.active}</span>
+              {' · '}
+              عمال الرقابة <span className="font-mono tabular-nums font-bold text-indigo-700 dark:text-indigo-300" dir="ltr">{workersCount || workers.length}</span>
+            </span>
+            <span className="text-indigo-700 dark:text-indigo-400 font-bold whitespace-nowrap shrink-0 group-hover:underline">عرض ←</span>
+          </div>
+        </button>
+
+        {/* Card 3: حافلات في الصيانة (Single source of Technical Readiness rate on Dashboard) */}
+        <button
+          type="button"
+          onClick={onNavigateToFleet}
+          className="bg-surface px-4 py-3 xl:py-3.5 rounded-xl border border-border hover:border-rose-400 text-right flex flex-col justify-between gap-2 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/40"
+        >
+          <div className="flex items-center justify-between gap-2 w-full">
+            <span className="text-[14px] font-bold text-slate-700 dark:text-slate-200">حافلات في الصيانة</span>
+            <Wrench className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+          </div>
+          <div className={`text-2xl xl:text-[28px] font-black font-mono tabular-nums leading-none ${maintenanceBusesCount > 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`} dir="ltr">
+            <AnimatedNumber value={maintenanceBusesCount} />
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[13px] text-slate-700 dark:text-slate-300 pt-1.5 border-t border-border/60 w-full">
+            <span className="truncate font-medium">
+              الجاهزية{' '}
+              <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white" dir="ltr">
+                {readinessScoreText}%
+              </span>
+              {' · '}
+              {maintenanceBusesCount > 0 ? `من أصل ${totalBuses}` : 'جاهزية كاملة'}
+            </span>
+            <span className="text-rose-700 dark:text-rose-400 font-bold whitespace-nowrap shrink-0 group-hover:underline">عرض ←</span>
+          </div>
+        </button>
+
+        {/* Card 4: المواقع */}
+        <button
+          type="button"
+          onClick={onNavigateToLocations}
+          className="bg-surface px-4 py-3 xl:py-3.5 rounded-xl border border-border hover:border-amber-400 text-right flex flex-col justify-between gap-2 transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/40"
+        >
+          <div className="flex items-center justify-between gap-2 w-full">
+            <span className="text-[14px] font-bold text-slate-700 dark:text-slate-200">المواقع</span>
+            <MapPin className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          </div>
+          <div className="text-2xl xl:text-[28px] font-black font-mono tabular-nums text-slate-900 dark:text-white leading-none" dir="ltr">
+            <AnimatedNumber value={Object.keys(locationCounts).length} />
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[13px] text-slate-700 dark:text-slate-300 pt-1.5 border-t border-border/60 w-full">
+            <span className="truncate font-medium" title={topLocation}>
+              الأكثر: <span className="font-bold text-slate-900 dark:text-white">{topLocation}</span>
+            </span>
+            <span className="text-amber-700 dark:text-amber-400 font-bold whitespace-nowrap shrink-0 group-hover:underline">عرض ←</span>
+          </div>
+        </button>
+      </div>
+
+      {/* 4. Driver Response Form Row */}
+      <div className="bg-surface px-4 py-2.5 rounded-xl border border-border flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
+          {canAccessDriverResponse ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenResponsePage) {
+                    onOpenResponsePage();
+                  } else {
+                    window.location.search = '?action=driver-response';
+                  }
+                }}
+                className="min-h-[38px] px-4 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-[13px] font-bold transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <Navigation className="w-4 h-4 shrink-0" />
+                <span>نموذج تسجيل رد وحركة السائق</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyResponseLink}
+                className="min-h-[38px] px-3.5 py-1.5 bg-background hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-border rounded-xl text-[13px] font-bold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                title="نسخ رابط نموذج رد السائق"
+                aria-label="نسخ رابط نموذج رد السائق"
+              >
+                {copiedResponseLink ? <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedResponseLink ? 'تم النسخ' : 'نسخ الرابط'}</span>
+              </button>
+            </>
+          ) : (
+            <span className="text-[13px] font-medium text-slate-700 dark:text-slate-200">
+              اختر أي بطاقة أعلاه أو أحد السجلات أدناه لفتح التفاصيل الكاملة.
+            </span>
+          )}
+        </div>
+
+        <div className="text-[13px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+          ردود السائقين المسجلة:{' '}
+          <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white" dir="ltr">
+            {driverResponses.length}
+          </span>
+        </div>
+      </div>
+
+      {/* 5. Three Equal-Height Side-by-Side Panels Filling Remaining Screen Height */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5 xl:gap-3 lg:flex-1 lg:min-h-0">
+        {/* Panel A: التأشيرات المنتهية قريباً */}
+        <section
+          aria-label="التأشيرات المنتهية قريباً"
+          className="bg-surface rounded-xl border border-border flex flex-col min-h-0 lg:overflow-hidden"
+        >
+          <div className="px-4 py-2.5 border-b border-border flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <h3 className="text-[14px] font-black text-slate-900 dark:text-white truncate">
+                التأشيرات المنتهية قريباً
+              </h3>
+              {isAdmin && (
+                <span className="font-mono tabular-nums text-[13px] font-bold text-slate-600 dark:text-slate-300 shrink-0" dir="ltr">
+                  ({expiringVisaDrivers.length})
                 </span>
               )}
             </div>
-
-            <div className="flex items-center gap-3 text-xs font-medium text-slate-600 dark:text-slate-300">
-              <span>
-                مؤشر الجاهزية الفنية:{' '}
-                <strong className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">{readinessScore}%</strong>
-              </span>
-              <span aria-hidden="true">·</span>
+            {isAdmin && onNavigateToExpiringVisas && (
               <button
                 type="button"
-                onClick={() => setShowReadinessInfo(prev => !prev)}
-                className="inline-flex items-center gap-1 text-primary dark:text-sky-400 font-bold hover:underline cursor-pointer whitespace-nowrap"
+                onClick={onNavigateToExpiringVisas}
+                className="text-[13px] font-bold text-primary dark:text-sky-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>كيف يُحسب؟</span>
+                عرض الكل
+              </button>
+            )}
+          </div>
+
+          <div
+            ref={panelListMeasureRef}
+            className="flex-1 min-h-0 overflow-hidden divide-y divide-border/60"
+          >
+            {!isAdmin ? (
+              <div className="h-full min-h-[140px] flex flex-col items-center justify-center p-5 text-center gap-2">
+                <Shield className="w-6 h-6 text-slate-400 dark:text-slate-500" />
+                <p className="text-[13px] font-medium text-slate-600 dark:text-slate-300">
+                  تفاصيل تأشيرات الخروج والعودة متاحة لمدير النظام فقط.
+                </p>
+              </div>
+            ) : visibleExpiringVisas.length === 0 ? (
+              <div className="h-full min-h-[140px] flex flex-col items-center justify-center p-5 text-center gap-2">
+                <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+                <p className="text-[13px] font-medium text-slate-600 dark:text-slate-300">
+                  لا توجد تأشيرات خروج وعودة تنتهي خلال {effectiveReminderDays} أيام.
+                </p>
+              </div>
+            ) : (
+              visibleExpiringVisas.map(({ driver, visaInfo }) => {
+                const days = visaInfo.daysRemaining;
+                const isExpired = days !== null && days < 0;
+                const isToday = days === 0;
+                const daysText =
+                  days === null
+                    ? 'غير محدد'
+                    : isExpired
+                      ? `منتهية منذ ${Math.abs(days)} يوم`
+                      : isToday
+                        ? 'تنتهي اليوم'
+                        : `متبقي ${days} ${days === 1 ? 'يوم' : days <= 10 ? 'أيام' : 'يوماً'}`;
+
+                return (
+                  <button
+                    key={driver.id}
+                    type="button"
+                    onClick={onNavigateToExpiringVisas || onNavigateToDrivers}
+                    className="w-full h-[50px] px-4 flex flex-col justify-center gap-0.5 text-right hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                      <span className="text-[13px] font-bold text-slate-900 dark:text-white truncate">
+                        {driver.fullName || 'سائق غير محدد'}
+                      </span>
+                      <span
+                        className={`text-[13px] font-bold whitespace-nowrap shrink-0 ${
+                          isExpired || isToday
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {daysText}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 w-full text-[13px] text-slate-600 dark:text-slate-300">
+                      <span className="truncate">{driver.nationality || 'غير محدد'}</span>
+                      <span className="font-mono tabular-nums shrink-0" dir="ltr">
+                        {visaInfo.expiryDate || '—'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* Panel B: الحافلات في الصيانة */}
+        <section
+          aria-label="الحافلات في الصيانة"
+          className="bg-surface rounded-xl border border-border flex flex-col min-h-0 lg:overflow-hidden"
+        >
+          <div className="px-4 py-2.5 border-b border-border flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Wrench className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              <h3 className="text-[14px] font-black text-slate-900 dark:text-white truncate">
+                الحافلات في الصيانة
+              </h3>
+              <span className="font-mono tabular-nums text-[13px] font-bold text-slate-600 dark:text-slate-300 shrink-0" dir="ltr">
+                ({maintenanceBuses.length})
+              </span>
+            </div>
+            {onNavigateToFleet && (
+              <button
+                type="button"
+                onClick={onNavigateToFleet}
+                className="text-[13px] font-bold text-primary dark:text-sky-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                عرض الكل
+              </button>
+            )}
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-hidden divide-y divide-border/60">
+            {visibleMaintenanceBuses.length === 0 ? (
+              <div className="h-full min-h-[140px] flex flex-col items-center justify-center p-5 text-center gap-2">
+                <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+                <p className="text-[13px] font-medium text-slate-600 dark:text-slate-300">
+                  لا توجد حافلات تحت الصيانة حالياً.
+                </p>
+              </div>
+            ) : (
+              visibleMaintenanceBuses.map((bus) => {
+                const locName = normalizeBusLocation(bus.location);
+                return (
+                  <button
+                    key={bus.id}
+                    type="button"
+                    onClick={onNavigateToFleet}
+                    className="w-full h-[50px] px-4 flex flex-col justify-center gap-0.5 text-right hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                      <span className="text-[13px] font-black text-slate-900 dark:text-white font-mono tabular-nums shrink-0" dir="ltr">
+                        {bus.operationalNumber || '—'}
+                      </span>
+                      <span className="text-[13px] font-bold text-slate-700 dark:text-slate-200 truncate" dir="ltr">
+                        {bus.plateNumber || '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 w-full text-[13px] text-slate-600 dark:text-slate-300">
+                      <span className="truncate" title={locName}>{locName}</span>
+                      {bus.technicalStatus && (
+                        <span className="text-rose-700 dark:text-rose-400 font-bold whitespace-nowrap shrink-0">
+                          {bus.technicalStatus}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* Panel C: أكبر المواقع */}
+        <section
+          aria-label="أكبر المواقع"
+          className="bg-surface rounded-xl border border-border flex flex-col min-h-0 lg:overflow-hidden"
+        >
+          <div className="px-4 py-2.5 border-b border-border flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <MapPin className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <h3 className="text-[14px] font-black text-slate-900 dark:text-white truncate">
+                أكبر المواقع
+              </h3>
+              <span className="font-mono tabular-nums text-[13px] font-bold text-slate-600 dark:text-slate-300 shrink-0" dir="ltr">
+                ({locationData.length})
+              </span>
+            </div>
+            {onNavigateToLocations && (
+              <button
+                type="button"
+                onClick={onNavigateToLocations}
+                className="text-[13px] font-bold text-primary dark:text-sky-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                عرض الكل
+              </button>
+            )}
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-hidden divide-y divide-border/60">
+            {visibleTopLocations.length === 0 ? (
+              <div className="h-full min-h-[140px] flex flex-col items-center justify-center p-5 text-center gap-2">
+                <MapPin className="w-6 h-6 text-slate-400 dark:text-slate-500" />
+                <p className="text-[13px] font-medium text-slate-600 dark:text-slate-300">
+                  لا توجد مواقع مسجلة حالياً.
+                </p>
+              </div>
+            ) : (
+              visibleTopLocations.map((loc, idx) => {
+                const widthPct = Math.max(4, Math.round((loc.value / maxLocationCount) * 100));
+                return (
+                  <button
+                    key={loc.name}
+                    type="button"
+                    onClick={() => setSelectedLocation(loc.name)}
+                    className="w-full h-[50px] px-4 flex flex-col justify-center gap-1.5 text-right hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono tabular-nums text-[13px] font-bold text-slate-500 dark:text-slate-400 w-5 shrink-0 text-center" dir="ltr">
+                          {idx + 1}
+                        </span>
+                        <span className="text-[13px] font-bold text-slate-900 dark:text-white truncate" title={loc.name}>
+                          {loc.name}
+                        </span>
+                      </div>
+                      <span className="text-[13px] font-black text-primary dark:text-sky-300 whitespace-nowrap shrink-0">
+                        <span className="font-mono tabular-nums" dir="ltr">{loc.value}</span> حافلة
+                      </span>
+                    </div>
+                    <div className="w-full h-1 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-amber-500/85 dark:bg-amber-400/85 rounded-full"
+                        style={{ width: `${widthPct}%` }}
+                      />
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+      </div>
+
+      </div>
+
+      {/* ============================================================== */}
+      {/* Section 1: إحصائيات الأسطول والموديلات                         */}
+      {/* ============================================================== */}
+      <section aria-label="إحصائيات الأسطول والموديلات" className="space-y-4 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+          <div className="space-y-0.5 min-w-0">
+            <h2 className="text-lg font-black text-slate-900 dark:text-white font-cairo flex items-center gap-2">
+              <Bus className="w-5 h-5 text-primary dark:text-sky-400 shrink-0" />
+              <span>إحصائيات الأسطول والموديلات</span>
+            </h2>
+            <p className="text-[13px] font-medium text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>إجمالي الحافلات: <strong className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">{totalBuses}</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>جاهزة للعمل: <strong className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400" dir="ltr">{activeBusesCount}</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>صيانة / متوقفة: <strong className="font-mono tabular-nums text-rose-700 dark:text-rose-400" dir="ltr">{maintenanceBusesCount}</strong></span>
+            </p>
+          </div>
+          {onNavigateToFleet && (
+            <button
+              type="button"
+              onClick={onNavigateToFleet}
+              className="min-h-[38px] px-4 py-1.5 bg-surface hover:bg-slate-50 dark:hover:bg-slate-800 border border-border rounded-xl text-[13px] font-bold text-primary dark:text-sky-400 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              فتح صفحة الأسطول الكاملة ←
+            </button>
+          )}
+        </div>
+
+        {/* 1.1 متوسط عمر الأسطول */}
+        <div className="bg-surface p-4 sm:p-5 rounded-xl border border-border space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border pb-3">
+            <div className="flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-primary dark:text-sky-400 shrink-0" />
+              <h3 className="text-[15px] font-black text-slate-900 dark:text-white font-cairo">
+                متوسط عمر الأسطول
+              </h3>
+            </div>
+            <span className="text-[13px] font-medium text-slate-600 dark:text-slate-300">
+              محسوب من <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white" dir="ltr">{fleetAgeStats.validCount}</span> حافلة بسنة صنع مسجلة
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-4 rounded-xl bg-background border border-border flex flex-col justify-between gap-1">
+              <span className="text-[13px] font-bold text-slate-600 dark:text-slate-300">متوسط العمر</span>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-3xl font-black font-mono tabular-nums text-primary dark:text-sky-400" dir="ltr">
+                  {fleetAgeStats.avgAge}
+                </span>
+                <span className="text-[13px] font-bold text-slate-600 dark:text-slate-300">سنة</span>
+              </div>
+              <span className="text-[13px] text-slate-600 dark:text-slate-300 font-medium">
+                مقارنة بسنة <span className="font-mono tabular-nums" dir="ltr">{fleetAgeStats.currentYear}</span>
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-background border border-border flex flex-col justify-between gap-1">
+              <span className="text-[13px] font-bold text-slate-600 dark:text-slate-300">حافلات حديثة (≤ 3 سنوات)</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400" dir="ltr">
+                <AnimatedNumber value={fleetAgeStats.newCount} />
+              </span>
+              <span className="text-[13px] text-slate-600 dark:text-slate-300">
+                <span className="font-mono tabular-nums font-bold" dir="ltr">{fleetAgeStats.newPct}%</span> من الأسطول
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-background border border-border flex flex-col justify-between gap-1">
+              <span className="text-[13px] font-bold text-slate-600 dark:text-slate-300">متوسطة العمر (4 - 7 سنوات)</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-primary dark:text-sky-400" dir="ltr">
+                <AnimatedNumber value={fleetAgeStats.midCount} />
+              </span>
+              <span className="text-[13px] text-slate-600 dark:text-slate-300">
+                <span className="font-mono tabular-nums font-bold" dir="ltr">{fleetAgeStats.midPct}%</span> من الأسطول
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-background border border-border flex flex-col justify-between gap-1">
+              <span className="text-[13px] font-bold text-slate-600 dark:text-slate-300">قديمة (&gt; 7 سنوات)</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-amber-700 dark:text-amber-400" dir="ltr">
+                <AnimatedNumber value={fleetAgeStats.oldCount} />
+              </span>
+              <span className="text-[13px] text-slate-600 dark:text-slate-300">
+                <span className="font-mono tabular-nums font-bold" dir="ltr">{fleetAgeStats.oldPct}%</span> من الأسطول
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* 1.2 سنوات الصنع والماركات */}
+        <div className="bg-surface p-4 sm:p-5 rounded-xl border border-border space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border pb-3">
+            <div className="min-w-0">
+              <h3 className="text-[15px] font-black text-slate-900 dark:text-white font-cairo">
+                {chartTab === 'year' ? 'توزيع الحافلات حسب سنة الصنع' : 'توزيع الحافلات حسب الشركة المصنعة'}
+              </h3>
+              <p className="text-[13px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">
+                مقارنة عددية شاملة لتحديثات ومواصفات الأسطول
+                {' · '}
+                إجمالي الحافلات:{' '}
+                <strong className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">
+                  {chartTab === 'year'
+                    ? modelData.reduce((sum, item) => sum + item.count, 0)
+                    : manufacturerData.reduce((sum, item) => sum + item.count, 0)}
+                </strong>
+              </p>
+            </div>
+            <div className="flex items-center p-0.5 bg-background rounded-lg border border-border self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => setChartTab('year')}
+                className={`px-3 py-1.5 rounded-md text-[13px] font-bold transition-colors cursor-pointer ${
+                  chartTab === 'year'
+                    ? 'bg-primary text-white'
+                    : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                سنوات الصنع
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartTab('brand')}
+                className={`px-3 py-1.5 rounded-md text-[13px] font-bold transition-colors cursor-pointer ${
+                  chartTab === 'brand'
+                    ? 'bg-primary text-white'
+                    : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                الماركات
               </button>
             </div>
           </div>
 
-          {showReadinessInfo && (
-            <div className="bg-surface border border-border rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs font-medium text-slate-700 dark:text-slate-200">
+          <div className="h-[360px] w-full min-w-0 overflow-hidden" dir="ltr">
+            {chartTab === 'year' ? (
+              modelData.length === 0 ? (
+                <div className="h-full flex items-center justify-center" dir="rtl">
+                  <p className="text-[14px] font-bold text-slate-600 dark:text-slate-300">لا توجد بيانات</p>
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={modelData} margin={{ top: 28, right: 16, left: 0, bottom: 20 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} vertical={false} />
+                    <XAxis
+                      dataKey="year"
+                      stroke="#64748b"
+                      fontSize={13}
+                      fontWeight="bold"
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <YAxis
+                      allowDecimals={false}
+                      stroke="#64748b"
+                      fontSize={13}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip
+                      formatter={(val: any) => [val, 'عدد الحافلات']}
+                      labelFormatter={(label: any) => `سنة الصنع: ${label}`}
+                      contentStyle={{
+                        backgroundColor: 'var(--color-surface)',
+                        borderRadius: '10px',
+                        border: '1px solid var(--color-border)',
+                        fontSize: '13px',
+                        fontWeight: 'bold',
+                        color: 'var(--color-text-main)',
+                        direction: 'rtl',
+                        textAlign: 'right'
+                      }}
+                    />
+                    <Bar dataKey="count" name="عدد الحافلات" radius={[6, 6, 0, 0]} maxBarSize={44}>
+                      {modelData.map((_, idx) => (
+                        <Cell key={idx} fill={COLORS[idx % COLORS.length]} />
+                      ))}
+                      <LabelList
+                        dataKey="count"
+                        position="top"
+                        className="fill-slate-800 dark:fill-slate-100"
+                        style={{ fontSize: 13, fontWeight: 700 }}
+                      />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              )
+            ) : manufacturerData.length === 0 ? (
+              <div className="h-full flex items-center justify-center" dir="rtl">
+                <p className="text-[14px] font-bold text-slate-600 dark:text-slate-300">لا توجد بيانات</p>
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={manufacturerData}
+                    dataKey="count"
+                    nameKey="name"
+                    cx="50%"
+                    cy="48%"
+                    innerRadius={62}
+                    outerRadius={112}
+                    paddingAngle={2}
+                  >
+                    {manufacturerData.map((_, idx) => (
+                      <Cell key={idx} fill={COLORS[idx % COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(val: any, name: any) => [val, name]}
+                    contentStyle={{
+                      backgroundColor: 'var(--color-surface)',
+                      borderRadius: '10px',
+                      border: '1px solid var(--color-border)',
+                      fontSize: '13px',
+                      fontWeight: 'bold',
+                      color: 'var(--color-text-main)',
+                      direction: 'rtl',
+                      textAlign: 'right'
+                    }}
+                  />
+                  <Legend
+                    verticalAlign="bottom"
+                    formatter={(val: string, entry: any) => (
+                      <span className="text-[13px] font-bold text-slate-700 dark:text-slate-200 mx-1.5">
+                        {val}{' '}
+                        <span className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">
+                          ({entry?.payload?.count ?? 0})
+                        </span>
+                      </span>
+                    )}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+
+        {/* 1.3 توزيع الموديلات حسب الموقع */}
+        <div className="bg-surface p-4 sm:p-5 rounded-xl border border-border space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-border pb-3">
+            <div className="min-w-0">
+              <h3 className="text-[15px] font-black text-slate-900 dark:text-white font-cairo">
+                توزيع الموديلات حسب الموقع
+              </h3>
+              <p className="text-[13px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">
+                الموقع المعروض: <strong className="text-slate-900 dark:text-white">{modelsInSelectedLocation.selectedLocationName}</strong> · استخدم زر «تصدير» بالأعلى لتنزيل ملف Excel.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="model-loc-filter" className="text-[13px] font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                الموقع:
+              </label>
+              <select
+                id="model-loc-filter"
+                value={modelLocationFilter}
+                onChange={(e) => setModelLocationFilter(e.target.value)}
+                className="bg-background border border-border rounded-lg px-3 py-1.5 text-[13px] font-bold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-primary/20 cursor-pointer max-w-full"
+              >
+                <option value="all">جميع المواقع ({totalBuses})</option>
+                {availableLocationsForModels.map((loc) => (
+                  <option key={loc.name} value={loc.name}>
+                    {loc.name} ({loc.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {modelsInSelectedLocation.models.length === 0 ? (
+            <EmptyState
+              icon={Bus}
+              title="لا توجد موديلات مسجلة"
+              description="لا توجد حافلات مطابقة للموقع المحدد."
+            />
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+              {modelsInSelectedLocation.models.map((item) => (
+                <div
+                  key={item.model}
+                  className="p-4 rounded-xl bg-background border border-border flex flex-col justify-between gap-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[15px] font-black font-mono text-slate-900 dark:text-white" dir="ltr">
+                      {item.model}
+                    </span>
+                    <span className="text-[13px] font-mono tabular-nums font-bold text-primary dark:text-sky-400" dir="ltr">
+                      {item.percentage.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">
+                      {item.count}
+                    </span>
+                    <span className="text-[13px] text-slate-600 dark:text-slate-300 font-medium truncate">
+                      {item.categories.slice(0, 2).join(' · ') || 'حافلة'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-primary rounded-full"
+                      style={{ width: `${Math.min(100, item.percentage)}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* ============================================================== */}
+      {/* Section 2: إحصائيات السائقين                                   */}
+      {/* ============================================================== */}
+      <section aria-label="إحصائيات السائقين" className="space-y-4 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+          <div className="space-y-0.5 min-w-0">
+            <h2 className="text-lg font-black text-slate-900 dark:text-white font-cairo flex items-center gap-2">
+              <Users className="w-5 h-5 text-indigo-700 dark:text-indigo-400 shrink-0" />
+              <span>إحصائيات السائقين</span>
+            </h2>
+            <p className="text-[13px] font-medium text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>إجمالي السائقين المحتسبين: <strong className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">{driverStats.total}</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>عمال الرقابة: <strong className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">{workersCount || workers.length}</strong></span>
+            </p>
+          </div>
+          {onNavigateToDrivers && (
+            <button
+              type="button"
+              onClick={onNavigateToDrivers}
+              className="min-h-[38px] px-4 py-1.5 bg-surface hover:bg-slate-50 dark:hover:bg-slate-800 border border-border rounded-xl text-[13px] font-bold text-primary dark:text-sky-400 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              فتح سجل السائقين الكامل ←
+            </button>
+          )}
+        </div>
+
+        {/* 2.1 الحالة التشغيلية للسائقين (4 بطاقات) */}
+        <div className="bg-surface p-4 sm:p-5 rounded-xl border border-border space-y-3">
+          <h3 className="text-[15px] font-black text-slate-900 dark:text-white font-cairo">
+            الحالة التشغيلية للسائقين
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <button
+              type="button"
+              onClick={onNavigateToDrivers}
+              className="p-4 rounded-xl bg-background border border-border hover:border-emerald-400 text-right flex flex-col gap-1 transition-colors cursor-pointer"
+            >
+              <span className="text-[13px] font-bold text-slate-700 dark:text-slate-200">نشط بالخدمة</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400" dir="ltr">
+                <AnimatedNumber value={driverStats.active} />
+              </span>
+              <span className="text-[13px] font-medium text-slate-600 dark:text-slate-300">على رأس العمل</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onNavigateToDrivers}
+              className="p-4 rounded-xl bg-background border border-border hover:border-amber-400 text-right flex flex-col gap-1 transition-colors cursor-pointer"
+            >
+              <span className="text-[13px] font-bold text-slate-700 dark:text-slate-200">في إجازة</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-amber-700 dark:text-amber-400" dir="ltr">
+                <AnimatedNumber value={driverStats.onLeave} />
+              </span>
+              <span className="text-[13px] font-medium text-slate-600 dark:text-slate-300">خروج وعودة / إجازة</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onNavigateToDrivers}
+              className="p-4 rounded-xl bg-background border border-border hover:border-primary/50 text-right flex flex-col gap-1 transition-colors cursor-pointer"
+            >
+              <span className="text-[13px] font-bold text-slate-700 dark:text-slate-200">مرتبطون بالرقابة</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-primary dark:text-sky-400" dir="ltr">
+                <AnimatedNumber value={driverStats.activeInMonitoring} />
+              </span>
+              <span className="text-[13px] font-medium text-slate-600 dark:text-slate-300">سائقون لديهم موقع فعال</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onNavigateToDrivers}
+              className="p-4 rounded-xl bg-background border border-border hover:border-rose-400 text-right flex flex-col gap-1 transition-colors cursor-pointer"
+            >
+              <span className="text-[13px] font-bold text-slate-700 dark:text-slate-200">خروج نهائي / مستبعد</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-rose-700 dark:text-rose-400" dir="ltr">
+                <AnimatedNumber value={companyDrivers.filter(d => !isCountedDriver(d, workers)).length} />
+              </span>
+              <span className="text-[13px] font-medium text-slate-600 dark:text-slate-300">مؤرشف خارج الإجمالي</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 2.2 الصفة النظامية للسائقين (مقيم / موسمي) */}
+        <div className="bg-surface p-4 sm:p-5 rounded-xl border border-border">
+          <div
+            onClick={onNavigateToDrivers}
+            className={`flex flex-col justify-between gap-4 ${onNavigateToDrivers ? 'cursor-pointer hover:opacity-95 transition-opacity' : ''}`}
+          >
+            <div className="flex items-center justify-between border-b border-border pb-3">
               <div className="flex items-center gap-2">
-                <Info className="w-4 h-4 text-primary shrink-0" />
-                <span>
-                  يُحسب مؤشر الجاهزية بقسمة الحافلات الجاهزة للعمل (<span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">{totalBuses - maintenanceBusesCount}</span> حافلة) على إجمالي الأسطول (<span className="font-mono tabular-nums font-bold">{totalBuses}</span> حافلة)، بعد استثناء <span className="font-mono tabular-nums font-bold text-rose-700 dark:text-rose-400">{maintenanceBusesCount}</span> حافلة تحت الصيانة أو متوقفة = <span className="font-mono tabular-nums font-black">{readinessScore}%</span>.
+                <Shield className="w-4 h-4 text-primary dark:text-sky-400 shrink-0" />
+                <h3 className="text-[15px] font-black text-slate-900 dark:text-white font-cairo">
+                  الصفة النظامية للسائقين
+                </h3>
+              </div>
+              <span className="text-[13px] font-bold text-slate-600 dark:text-slate-300">
+                الإجمالي: <span className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">{driverStats.total}</span>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="p-4 rounded-lg bg-background border border-border flex flex-col justify-between gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-bold text-slate-700 dark:text-slate-200">سائق مقيم</span>
+                  <span className="text-[13px] font-mono tabular-nums font-bold text-primary dark:text-sky-400" dir="ltr">
+                    {driverStats.total > 0 ? Math.round((driverStats.resident / driverStats.total) * 100) : 0}%
+                  </span>
+                </div>
+                <div className="text-3xl font-black font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">
+                  <AnimatedNumber value={driverStats.resident} />
+                </div>
+                <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-primary rounded-full transition-all duration-500"
+                    style={{ width: `${driverStats.total > 0 ? (driverStats.resident / driverStats.total) * 100 : 0}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 rounded-lg bg-background border border-border flex flex-col justify-between gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-bold text-slate-700 dark:text-slate-200">سائق موسمي</span>
+                  <span className="text-[13px] font-mono tabular-nums font-bold text-indigo-700 dark:text-indigo-400" dir="ltr">
+                    {driverStats.total > 0 ? Math.round((driverStats.seasonal / driverStats.total) * 100) : 0}%
+                  </span>
+                </div>
+                <div className="text-3xl font-black font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">
+                  <AnimatedNumber value={driverStats.seasonal} />
+                </div>
+                <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-indigo-600 rounded-full transition-all duration-500"
+                    style={{ width: `${driverStats.total > 0 ? (driverStats.seasonal / driverStats.total) * 100 : 0}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 2.3 مسارات العمل التشغيلية للسائقين */}
+        <div className="bg-surface p-4 sm:p-5 rounded-xl border border-border space-y-4">
+          <div className="flex items-center justify-between border-b border-border pb-3">
+            <div className="flex items-center gap-2">
+              <Briefcase className="w-4 h-4 text-primary dark:text-sky-400 shrink-0" />
+              <h3 className="text-[15px] font-black text-slate-900 dark:text-white font-cairo">
+                مسارات العمل التشغيلية للسائقين
+              </h3>
+            </div>
+            <span className="text-[13px] font-bold text-slate-600 dark:text-slate-300">
+              5 مسارات نشطة
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
+            {[
+              {
+                id: 'labor',
+                title: 'نقل عمال',
+                subtitle: 'الرقابة والمتابعة',
+                stats: driverStats.laborTransport,
+                icon: Layers,
+                barClass: 'bg-sky-600',
+                accentClass: 'text-sky-700 dark:text-sky-400',
+              },
+              {
+                id: 'school',
+                title: 'النقل المدرسي',
+                subtitle: 'مدارس وجامعات',
+                stats: driverStats.schoolTransport,
+                icon: GraduationCap,
+                barClass: 'bg-rose-600',
+                accentClass: 'text-rose-700 dark:text-rose-400',
+              },
+              {
+                id: 'umrah',
+                title: 'عمرة',
+                subtitle: 'ضيوف الرحمن',
+                stats: driverStats.umrah,
+                icon: Building2,
+                barClass: 'bg-emerald-600',
+                accentClass: 'text-emerald-700 dark:text-emerald-400',
+              },
+              {
+                id: 'syria',
+                title: 'النقل الدولي سوريا',
+                subtitle: 'رحلات دولية',
+                stats: driverStats.intlSyria,
+                icon: Globe,
+                barClass: 'bg-amber-600',
+                accentClass: 'text-amber-700 dark:text-amber-400',
+              },
+              {
+                id: 'yemen',
+                title: 'النقل الدولي اليمن',
+                subtitle: 'رحلات دولية',
+                stats: driverStats.intlYemen,
+                icon: Globe,
+                barClass: 'bg-indigo-600',
+                accentClass: 'text-indigo-700 dark:text-indigo-400',
+              },
+            ].map((path) => {
+              const PathIcon = path.icon;
+              const pct = driverStats.total > 0 ? Math.round((path.stats.total / driverStats.total) * 100) : 0;
+              const resPct = path.stats.total > 0 ? Math.round((path.stats.resident / path.stats.total) * 100) : 0;
+              const seaPct = path.stats.total > 0 ? Math.round((path.stats.seasonal / path.stats.total) * 100) : 0;
+              const isTooltipOpen = activePathTooltip === path.id;
+
+              return (
+                <div
+                  key={path.id}
+                  onClick={onNavigateToDrivers}
+                  onMouseLeave={() => isTooltipOpen && setActivePathTooltip(null)}
+                  className={`relative p-4 rounded-xl bg-background border border-border hover:border-primary/40 flex flex-col justify-between gap-3 transition-colors ${onNavigateToDrivers ? 'cursor-pointer' : ''}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <PathIcon className={`w-4 h-4 shrink-0 ${path.accentClass}`} />
+                      <span className="text-[13px] font-bold text-slate-900 dark:text-white truncate">{path.title}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActivePathTooltip(isTooltipOpen ? null : path.id);
+                      }}
+                      onMouseEnter={() => setActivePathTooltip(path.id)}
+                      className="p-1 text-slate-500 dark:text-slate-400 hover:text-primary rounded-md transition-colors cursor-pointer shrink-0"
+                      aria-label={`تفاصيل ${path.title}`}
+                    >
+                      <Info className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">
+                      <AnimatedNumber value={path.stats.total} />
+                    </span>
+                    <span className={`text-[13px] font-mono tabular-nums font-bold ${path.accentClass}`} dir="ltr">
+                      {pct}%
+                    </span>
+                  </div>
+
+                  <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                    <div className={`h-full rounded-full transition-all duration-500 ${path.barClass}`} style={{ width: `${pct}%` }} />
+                  </div>
+
+                  <div className="flex items-center justify-between text-[13px] font-bold text-slate-600 dark:text-slate-300">
+                    <span>مقيم: <strong className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">{path.stats.resident}</strong></span>
+                    <span>موسمي: <strong className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">{path.stats.seasonal}</strong></span>
+                  </div>
+
+                  {isTooltipOpen && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute inset-x-2 bottom-2 z-20 p-2.5 rounded-lg bg-slate-900 text-white text-[13px] shadow-lg space-y-1"
+                    >
+                      <div className="font-bold text-sky-300 flex items-center justify-between gap-2">
+                        <span className="truncate">{path.title}</span>
+                        <span className="shrink-0">{path.subtitle}</span>
+                      </div>
+                      <div className="flex justify-between font-mono tabular-nums text-[13px]">
+                        <span>مقيم: {path.stats.resident} ({resPct}%)</span>
+                        <span>موسمي: {path.stats.seasonal} ({seaPct}%)</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 2.4 السائقون حسب الجنسية */}
+        <div className="bg-surface p-4 sm:p-5 rounded-xl border border-border space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-border pb-3">
+            <div className="min-w-0">
+              <h3 className="text-[15px] font-black text-slate-900 dark:text-white font-cairo">
+                السائقون حسب الجنسية
+              </h3>
+              <p className="text-[13px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">
+                <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white" dir="ltr">{currentNationalityList.length}</span> جنسيات مسجلة
+                {currentNationalityList.length > 0 && (
+                  <>
+                    {' · '}
+                    الأكثر عدداً:{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {currentNationalityList[0].nationality} (<span className="font-mono tabular-nums" dir="ltr">{currentNationalityList[0].count}</span>)
+                    </strong>
+                  </>
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center p-0.5 bg-background rounded-lg border border-border">
+                <button
+                  type="button"
+                  onClick={() => setDriverNationalityChartMode('bar')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[13px] font-bold transition-colors cursor-pointer ${
+                    driverNationalityChartMode === 'bar'
+                      ? 'bg-primary text-white'
+                      : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <BarChart3 className="w-4 h-4" />
+                  <span>أعمدة</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDriverNationalityChartMode('donut')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[13px] font-bold transition-colors cursor-pointer ${
+                    driverNationalityChartMode === 'donut'
+                      ? 'bg-primary text-white'
+                      : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <PieChartIcon className="w-4 h-4" />
+                  <span>دائري</span>
+                </button>
+              </div>
+
+              {currentNationalityList.length > 8 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllNationalities(prev => !prev)}
+                  className="px-3 py-1.5 bg-background hover:bg-slate-100 dark:hover:bg-slate-800 border border-border rounded-lg text-[13px] font-bold text-slate-800 dark:text-slate-200 cursor-pointer"
+                >
+                  {showAllNationalities ? 'عرض أعلى 8' : `عرض الكل (${currentNationalityList.length})`}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { key: 'all', label: 'جميع المسارات', count: driverNationalityData.totalAll },
+              { key: 'نقل عمال', label: 'نقل عمال', count: driverNationalityData.opMap['نقل عمال']?.total || 0 },
+              { key: 'عمرة', label: 'عمرة', count: driverNationalityData.opMap['عمرة']?.total || 0 },
+              { key: 'النقل المدرسي', label: 'النقل المدرسي', count: driverNationalityData.opMap['النقل المدرسي']?.total || 0 },
+              { key: 'النقل الدولي سوريا', label: 'دولي سوريا', count: driverNationalityData.opMap['النقل الدولي سوريا']?.total || 0 },
+              { key: 'النقل الدولي اليمن', label: 'دولي اليمن', count: driverNationalityData.opMap['النقل الدولي اليمن']?.total || 0 },
+            ].map((op) => {
+              const isSelected = driverOpChartFilter === op.key;
+              return (
+                <button
+                  key={op.key}
+                  type="button"
+                  onClick={() => {
+                    setDriverOpChartFilter(op.key as any);
+                    setSelectedNationalityKey(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-[13px] font-bold border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    isSelected
+                      ? 'bg-[#0A1A33] dark:bg-sky-600 text-white border-[#0A1A33] dark:border-sky-600'
+                      : 'bg-background text-slate-800 dark:text-slate-200 border-border hover:border-primary/40'
+                  }`}
+                >
+                  <span>{op.label}</span>
+                  <span className={`font-mono tabular-nums text-[13px] ${isSelected ? 'text-white/90' : 'text-slate-600 dark:text-slate-300'}`} dir="ltr">
+                    {op.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {displayedNationalityList.length === 0 ? (
+            <div className="py-12 flex items-center justify-center">
+              <EmptyState
+                icon={Users}
+                title="لا توجد بيانات"
+                description="لا يوجد سائقون مسجلون في مسار العمل المحدد."
+              />
+            </div>
+          ) : (
+            <div
+              className="w-full min-w-0 overflow-hidden"
+              style={{ height: driverNationalityChartMode === 'bar' ? `${nationalityChartHeight}px` : '340px' }}
+              dir="ltr"
+            >
+              {driverNationalityChartMode === 'bar' ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={displayedNationalityList}
+                    layout="vertical"
+                    margin={{ top: 8, right: 92, left: 10, bottom: 12 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#94a3b8" strokeOpacity={0.2} />
+                    <XAxis
+                      type="number"
+                      domain={[0, 'dataMax']}
+                      ticks={nationalityXAxisTicks}
+                      allowDecimals={false}
+                      stroke="#64748b"
+                      fontSize={13}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      dataKey="nationality"
+                      type="category"
+                      width={96}
+                      stroke="#64748b"
+                      fontSize={13}
+                      fontWeight="bold"
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip
+                      cursor={{ fill: 'rgba(148, 163, 184, 0.08)' }}
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const item = payload[0].payload as (typeof displayedNationalityList)[number];
+                        return (
+                          <div className="bg-surface border border-border rounded-xl px-3.5 py-2.5 shadow-lg text-right text-[13px] space-y-1" dir="rtl">
+                            <div className="font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                              <span>{item.flag}</span>
+                              <span>{item.nationality}</span>
+                            </div>
+                            <div className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                              العدد: <strong>{item.count}</strong> ({item.percentage.toFixed(1)}%)
+                            </div>
+                            <div className="text-slate-600 dark:text-slate-300">
+                              مقيم: <strong className="font-mono">{item.resident}</strong> · موسمي: <strong className="font-mono">{item.seasonal}</strong>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    />
+                    <Bar
+                      dataKey="count"
+                      radius={[0, 6, 6, 0]}
+                      maxBarSize={30}
+                      onClick={(data) => {
+                        if (data && data.nationality) {
+                          setSelectedNationalityKey(prev => prev === data.nationality ? null : data.nationality);
+                        }
+                      }}
+                      className="cursor-pointer"
+                    >
+                      {displayedNationalityList.map((entry) => (
+                        <Cell
+                          key={entry.nationality}
+                          fill={entry.color}
+                          opacity={selectedNationalityKey && selectedNationalityKey !== entry.nationality ? 0.35 : 1}
+                        />
+                      ))}
+                      <LabelList
+                        dataKey="count"
+                        position="right"
+                        formatter={(value: any) => {
+                          const num = Number(value) || 0;
+                          const pct = activeFilterTotal > 0 ? ((num / activeFilterTotal) * 100).toFixed(1) : '0';
+                          return `${num} (${pct}%)`;
+                        }}
+                        style={{ fill: '#64748b', fontSize: 13, fontWeight: 700 }}
+                      />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={displayedNationalityList}
+                      dataKey="count"
+                      nameKey="nationality"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={65}
+                      outerRadius={112}
+                      paddingAngle={2}
+                      onClick={(data) => {
+                        const nat = (data as any)?.nationality || (data as any)?.payload?.nationality || data?.name;
+                        if (typeof nat === 'string' && nat) {
+                          setSelectedNationalityKey(prev => prev === nat ? null : nat);
+                        }
+                      }}
+                    >
+                      {displayedNationalityList.map((entry) => (
+                        <Cell
+                          key={entry.nationality}
+                          fill={entry.color}
+                          opacity={selectedNationalityKey && selectedNationalityKey !== entry.nationality ? 0.35 : 1}
+                        />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const item = payload[0].payload as (typeof displayedNationalityList)[number];
+                        return (
+                          <div className="bg-surface border border-border rounded-xl px-3.5 py-2.5 shadow-lg text-right text-[13px] space-y-1" dir="rtl">
+                            <div className="font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                              <span>{item.flag}</span>
+                              <span>{item.nationality}</span>
+                            </div>
+                            <div className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                              العدد: <strong>{item.count}</strong> ({item.percentage.toFixed(1)}%)
+                            </div>
+                            <div className="text-slate-600 dark:text-slate-300">
+                              مقيم: <strong className="font-mono">{item.resident}</strong> · موسمي: <strong className="font-mono">{item.seasonal}</strong>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    />
+                    <Legend
+                      verticalAlign="bottom"
+                      formatter={(value: string) => (
+                        <span className="text-[13px] font-bold text-slate-700 dark:text-slate-200 mx-1">{value}</span>
+                      )}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          )}
+
+          {selectedNationalityRecord && (
+            <div className="px-4 py-3 rounded-lg bg-background border border-border flex flex-wrap items-center justify-between gap-2 text-[13px]">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <span>{selectedNationalityRecord.flag}</span>
+                  <span>{selectedNationalityRecord.nationality}</span>
+                </span>
+                <span className="text-slate-700 dark:text-slate-200">
+                  الإجمالي: <strong className="font-mono tabular-nums" dir="ltr">{selectedNationalityRecord.count}</strong>{' '}
+                  (<span className="font-mono tabular-nums" dir="ltr">{selectedNationalityRecord.percentage.toFixed(1)}%</span>)
+                </span>
+                <span className="text-slate-700 dark:text-slate-200">
+                  مقيم: <strong className="font-mono tabular-nums" dir="ltr">{selectedNationalityRecord.resident}</strong>
+                </span>
+                <span className="text-slate-700 dark:text-slate-200">
+                  موسمي: <strong className="font-mono tabular-nums" dir="ltr">{selectedNationalityRecord.seasonal}</strong>
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => setShowReadinessInfo(false)}
-                className="px-3 py-1.5 rounded-lg border border-border hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold cursor-pointer"
+                onClick={() => setSelectedNationalityKey(null)}
+                className="text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white font-bold cursor-pointer"
               >
                 إغلاق
               </button>
             </div>
           )}
         </div>
-      )}
+      </section>
 
       {/* ============================================================== */}
-      {/* Tab 2: السائقون                                                 */}
+      {/* Section 3: إحصائيات المواقع                                    */}
       {/* ============================================================== */}
-      {activeDashboardTab === 'drivers' && (
-        <div role="tabpanel" className="space-y-4">
-          {/* Sub-header */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs font-medium text-slate-600 dark:text-slate-400">
-              إجمالي السائقين المحتسبين: <strong className="font-mono tabular-nums text-slate-900 dark:text-white">{driverStats.total}</strong>
-              <span className="mx-2" aria-hidden="true">·</span>
-              عمال الرقابة: <strong className="font-mono tabular-nums text-slate-900 dark:text-white">{workersCount || workers.length}</strong>
-            </div>
-            {onNavigateToDrivers && (
-              <button
-                type="button"
-                onClick={onNavigateToDrivers}
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-primary dark:text-sky-400 bg-surface hover:bg-slate-50 dark:hover:bg-slate-800 border border-border rounded-xl transition-colors cursor-pointer whitespace-nowrap"
-                title="فتح سجل وإدارة سائقين الشركة بالكامل"
-              >
-                <span>فتح سجل السائقين</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </button>
-            )}
+      <section aria-label="إحصائيات المواقع" className="space-y-4 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+          <div className="space-y-0.5 min-w-0">
+            <h2 className="text-lg font-black text-slate-900 dark:text-white font-cairo flex items-center gap-2">
+              <MapPin className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>إحصائيات المواقع</span>
+            </h2>
+            <p className="text-[13px] font-medium text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>إجمالي المواقع: <strong className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">{locationData.length}</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>إجمالي الحافلات: <strong className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">{totalBuses}</strong></span>
+            </p>
           </div>
-
-          {/* 1. الحالة التشغيلية + 2. الصفة النظامية */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Card: الحالة التشغيلية والجاهزية */}
-            <div className="bg-surface p-5 rounded-xl border border-border flex flex-col justify-between gap-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-indigo-700 dark:text-indigo-400 shrink-0" />
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">الحالة التشغيلية</h4>
-                </div>
-                <span className="text-xs text-slate-600 dark:text-slate-400">حالة القوى العاملة</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div
-                  onClick={onNavigateToDrivers}
-                  className="p-3.5 rounded-lg bg-background border border-border flex items-center justify-between gap-2 cursor-pointer hover:border-emerald-400 transition-colors"
-                >
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 dark:text-white block">سائق نشط</span>
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">متاح وجاهز للتشغيل</span>
-                  </div>
-                  <span className="text-2xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
-                    <AnimatedNumber value={driverStats.active} />
-                  </span>
-                </div>
-
-                <div
-                  onClick={onNavigateToDrivers}
-                  className="p-3.5 rounded-lg bg-background border border-border flex items-center justify-between gap-2 cursor-pointer hover:border-cyan-400 transition-colors"
-                >
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 dark:text-white block">بالرقابة والمتابعة</span>
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">مطابق لسجل نشط</span>
-                  </div>
-                  <span className="text-2xl font-black text-cyan-700 dark:text-cyan-400 font-mono tabular-nums">
-                    <AnimatedNumber value={driverStats.activeInMonitoring} />
-                  </span>
-                </div>
-
-                <div
-                  onClick={onNavigateToDrivers}
-                  className="p-3.5 rounded-lg bg-background border border-border flex items-center justify-between gap-2 cursor-pointer hover:border-amber-400 transition-colors"
-                >
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 dark:text-white block">في إجازة</span>
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">إجازة دورية / سنوية</span>
-                  </div>
-                  <span className="text-2xl font-black text-amber-700 dark:text-amber-400 font-mono tabular-nums">
-                    <AnimatedNumber value={driverStats.onLeave} />
-                  </span>
-                </div>
-
-                <div
-                  onClick={onNavigateToDrivers}
-                  className="p-3.5 rounded-lg bg-background border border-border flex items-center justify-between gap-2 cursor-pointer hover:border-rose-400 transition-colors"
-                >
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 dark:text-white block">خروج نهائي</span>
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">سجلات مؤرشفة ومقفلة</span>
-                  </div>
-                  <span className="text-2xl font-black text-rose-700 dark:text-rose-400 font-mono tabular-nums">
-                    <AnimatedNumber value={companyDrivers.filter(d => !isCountedDriver(d, workers)).length} />
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Card: الصفة النظامية */}
-            <div
-              onClick={onNavigateToDrivers}
-              className={`bg-surface p-5 rounded-xl border border-border flex flex-col justify-between gap-4 ${onNavigateToDrivers ? 'cursor-pointer hover:border-primary/40 transition-colors' : ''}`}
+          {onNavigateToLocations && (
+            <button
+              type="button"
+              onClick={onNavigateToLocations}
+              className="min-h-[38px] px-4 py-1.5 bg-surface hover:bg-slate-50 dark:hover:bg-slate-800 border border-border rounded-xl text-[13px] font-bold text-primary dark:text-sky-400 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <UserCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">الصفة النظامية</h4>
-                </div>
-                <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                  {driverStats.total} سائق
-                </span>
-              </div>
-
-              {(() => {
-                const legalTotal = driverStats.resident + driverStats.seasonal;
-                const residentPct = legalTotal > 0 ? (driverStats.resident / legalTotal) * 100 : 0;
-                const seasonalPct = legalTotal > 0 ? (driverStats.seasonal / legalTotal) * 100 : 0;
-                return (
-                  <>
-                    <div className="w-full h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
-                      <div
-                        className="h-full bg-emerald-600 transition-all duration-300"
-                        style={{ width: `${residentPct}%` }}
-                        title={`مقيم: ${driverStats.resident} (${residentPct.toFixed(1)}%)`}
-                      />
-                      <div
-                        className="h-full bg-purple-600 transition-all duration-300"
-                        style={{ width: `${seasonalPct}%` }}
-                        title={`موسمي: ${driverStats.seasonal} (${seasonalPct.toFixed(1)}%)`}
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="p-3.5 rounded-lg bg-background border border-border flex items-center justify-between gap-3">
-                        <div>
-                          <span className="block text-xs font-bold text-slate-900 dark:text-white">مقيم (إقامة نظامية)</span>
-                          <span className="block text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                            {residentPct.toFixed(1)}%
-                          </span>
-                        </div>
-                        <span className="text-2xl font-black text-emerald-800 dark:text-emerald-300 font-mono tabular-nums">
-                          <AnimatedNumber value={driverStats.resident} />
-                        </span>
-                      </div>
-
-                      <div className="p-3.5 rounded-lg bg-background border border-border flex items-center justify-between gap-3">
-                        <div>
-                          <span className="block text-xs font-bold text-slate-900 dark:text-white">موسمي (رقم حدود)</span>
-                          <span className="block text-xs font-mono tabular-nums text-purple-700 dark:text-purple-400">
-                            {seasonalPct.toFixed(1)}%
-                          </span>
-                        </div>
-                        <span className="text-2xl font-black text-purple-800 dark:text-purple-300 font-mono tabular-nums">
-                          <AnimatedNumber value={driverStats.seasonal} />
-                        </span>
-                      </div>
-                    </div>
-                  </>
-                );
-              })()}
-            </div>
-          </div>
-
-          {/* 3. مسارات العمل */}
-          <div className="bg-surface p-5 rounded-xl border border-border space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Layers className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white">مسارات العمل</h4>
-              </div>
-              <span className="text-xs text-slate-600 dark:text-slate-400">
-                اضغط على أيقونة المعلومات لعرض وصف المسار
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              {[
-                {
-                  title: 'عمرة',
-                  stats: driverStats.umrah,
-                  accentText: 'text-orange-700 dark:text-orange-300',
-                  icon: MapPin,
-                  tooltip: 'رحلات ضيوف الرحمن، مسارات مكة والمدينة والمطارات والمزارات'
-                },
-                {
-                  title: 'نقل عمال',
-                  stats: driverStats.laborTransport,
-                  accentText: 'text-sky-700 dark:text-sky-300',
-                  icon: Bus,
-                  tooltip: 'عقود تشغيل المصانع ونقل الكوادر والشركات (أمكور، رابغ، نيوم...)'
-                },
-                {
-                  title: 'النقل الدولي سوريا',
-                  stats: driverStats.intlSyria,
-                  accentText: 'text-teal-700 dark:text-teal-300',
-                  icon: Globe,
-                  tooltip: 'خطوط الشام والنقل الدولي الخارجي المباشر لنقل الركاب والمعتمرين'
-                },
-                {
-                  title: 'النقل المدرسي',
-                  stats: driverStats.schoolTransport,
-                  accentText: 'text-amber-700 dark:text-amber-300',
-                  icon: GraduationCap,
-                  tooltip: 'مسارات وعقود المدارس والتعليم (ينبع - محايل عسير - القصيم)'
-                },
-                {
-                  title: 'النقل الدولي اليمن',
-                  stats: driverStats.intlYemen,
-                  accentText: 'text-purple-700 dark:text-purple-300',
-                  icon: Globe,
-                  tooltip: 'خطوط ومسارات منفذ الوديعة البري والمدن اليمنية لنقل الركاب والزوار'
-                }
-              ].map((path) => {
-                const PathIcon = path.icon;
-                const isTooltipOpen = activePathTooltip === path.title;
-                return (
-                  <div
-                    key={path.title}
-                    onClick={onNavigateToDrivers}
-                    title={path.tooltip}
-                    className={`p-4 rounded-lg bg-background border border-border flex flex-col justify-between gap-2.5 transition-colors ${onNavigateToDrivers ? 'cursor-pointer hover:border-primary/40' : ''}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white">{path.title}</span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setActivePathTooltip(prev => (prev === path.title ? null : path.title));
-                        }}
-                        title={path.tooltip}
-                        aria-label={`عرض وصف مسار ${path.title}`}
-                        aria-expanded={isTooltipOpen}
-                        className="p-1.5 -m-1 inline-flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-                      >
-                        <PathIcon className={`w-3.5 h-3.5 ${path.accentText}`} />
-                      </button>
-                    </div>
-
-                    <div className={`text-2xl font-black font-mono tabular-nums leading-none ${path.accentText}`}>
-                      <AnimatedNumber value={path.stats.total} />
-                    </div>
-
-                    {isTooltipOpen && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="p-2 rounded-lg bg-surface border border-border text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed"
-                      >
-                        {path.tooltip}
-                      </div>
-                    )}
-
-                    <div className="text-[11px] text-slate-600 dark:text-slate-400 pt-2 border-t border-border/60 font-mono tabular-nums">
-                      مقيم {path.stats.resident} · موسمي {path.stats.seasonal}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 4. الجنسيات (رسم واحد بدون القائمة المكررة) */}
-          <div className="bg-surface p-5 rounded-xl border border-border flex flex-col gap-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border pb-3">
-              <div className="text-right">
-                <h4 className="text-sm font-bold flex items-center gap-2 text-slate-900 dark:text-white">
-                  <Globe className="w-4 h-4 text-indigo-700 dark:text-indigo-400" />
-                  <span>الجنسيات</span>
-                </h4>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  عدد الجنسيات: <strong className="font-mono tabular-nums text-slate-900 dark:text-white">{currentNationalityList.length}</strong>
-                  {' · '}
-                  المسار: <strong className="text-slate-900 dark:text-white">{driverOpChartFilter === 'all' ? 'جميع المسارات' : driverOpChartFilter}</strong>
-                  {currentNationalityList[0] && (
-                    <>
-                      {' · '}
-                      الأكثر عدداً: <strong className="text-slate-900 dark:text-white">{currentNationalityList[0].flag} {currentNationalityList[0].nationality} ({currentNationalityList[0].count})</strong>
-                    </>
-                  )}
-                </p>
-              </div>
-
-              <div className="flex bg-background p-1 rounded-lg border border-border self-start sm:self-auto shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setDriverNationalityChartMode('bar')}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-md text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                    driverNationalityChartMode === 'bar'
-                      ? 'bg-surface text-primary shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-text-main'
-                  }`}
-                >
-                  <BarChart3 className="w-3.5 h-3.5" />
-                  <span>أعمدة</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDriverNationalityChartMode('donut')}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-md text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                    driverNationalityChartMode === 'donut'
-                      ? 'bg-surface text-primary shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-text-main'
-                  }`}
-                >
-                  <PieChartIcon className="w-3.5 h-3.5" />
-                  <span>دائري</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Operation Filter Tabs */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none" dir="rtl">
-              {(
-                [
-                  { id: 'all', label: 'جميع المسارات', count: driverNationalityData.totalAll },
-                  { id: 'نقل عمال', label: 'نقل عمال', count: driverNationalityData.opMap['نقل عمال']?.total || 0 },
-                  { id: 'عمرة', label: 'عمرة', count: driverNationalityData.opMap['عمرة']?.total || 0 },
-                  { id: 'النقل المدرسي', label: 'النقل المدرسي', count: driverNationalityData.opMap['النقل المدرسي']?.total || 0 },
-                  { id: 'النقل الدولي سوريا', label: 'دولي سوريا', count: driverNationalityData.opMap['النقل الدولي سوريا']?.total || 0 },
-                  { id: 'النقل الدولي اليمن', label: 'دولي اليمن', count: driverNationalityData.opMap['النقل الدولي اليمن']?.total || 0 }
-                ] as const
-              ).map((op) => {
-                const isActive = driverOpChartFilter === op.id;
-                return (
-                  <button
-                    key={op.id}
-                    type="button"
-                    onClick={() => {
-                      setDriverOpChartFilter(op.id);
-                      setSelectedNationalityKey(null);
-                      setShowAllNationalities(false);
-                    }}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shrink-0 flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                      isActive
-                        ? 'bg-[#0A1A33] text-white'
-                        : 'bg-background border border-border text-slate-700 dark:text-slate-300 hover:border-primary/40'
-                    }`}
-                  >
-                    <span>{op.label}</span>
-                    <span className={`font-mono tabular-nums text-[11px] ${isActive ? 'text-white/85' : 'text-slate-500 dark:text-slate-400'}`}>
-                      {op.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Single Full-Width Chart (No Duplicate Side List) */}
-            <div className="w-full" style={{ minHeight: driverNationalityChartMode === 'donut' ? 320 : nationalityChartHeight }}>
-              {currentNationalityList.length === 0 ? (
-                <div className="text-center p-10 text-slate-600 dark:text-slate-300">
-                  <Users className="w-10 h-10 mx-auto mb-2 opacity-40 text-indigo-500" />
-                  <p className="text-xs font-bold">لا يوجد سائقين مسجلين في هذا المسار حالياً</p>
-                </div>
-              ) : driverNationalityChartMode === 'donut' ? (
-                <div className="relative w-full h-[340px] flex items-center justify-center">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={currentNationalityList}
-                        cx="50%"
-                        cy="46%"
-                        innerRadius={70}
-                        outerRadius={105}
-                        paddingAngle={2}
-                        dataKey="count"
-                        nameKey="nationality"
-                      >
-                        {currentNationalityList.map((entry, index) => (
-                          <Cell
-                            key={`nat-cell-${index}`}
-                            fill={entry.color}
-                            className="outline-none"
-                            style={{
-                              cursor: 'pointer',
-                              filter: selectedNationalityKey === entry.nationality ? 'brightness(1.08)' : selectedNationalityKey ? 'opacity(0.35)' : 'none',
-                              transition: 'opacity 0.2s ease-in-out'
-                            }}
-                            onClick={() => {
-                              setSelectedNationalityKey(selectedNationalityKey === entry.nationality ? null : entry.nationality);
-                            }}
-                          />
-                        ))}
-                      </Pie>
-                      <Tooltip
-                        formatter={(value: any, name: any, item: any) => {
-                          const p = item.payload;
-                          return [
-                            `${value} سائق (${p.percentage.toFixed(1)}%) · مقيم: ${p.resident} · موسمي: ${p.seasonal}`,
-                            `${p.flag} ${name}`
-                          ];
-                        }}
-                        contentStyle={{
-                          borderRadius: '10px',
-                          border: '1px solid #E2E8F0',
-                          textAlign: 'right',
-                          direction: 'rtl',
-                          fontFamily: 'Tajawal, sans-serif'
-                        }}
-                        itemStyle={{ fontWeight: 700 }}
-                      />
-                      <Legend
-                        verticalAlign="bottom"
-                        formatter={(value: any) => {
-                          const entry = currentNationalityList.find(n => n.nationality === value);
-                          if (!entry) return value;
-                          return `${entry.flag} ${entry.nationality} (${entry.count} · ${entry.percentage.toFixed(0)}%)`;
-                        }}
-                        wrapperStyle={{ fontSize: 12, fontWeight: 700, direction: 'rtl' }}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
-                  <div className="absolute pointer-events-none text-center" style={{ top: '39%' }}>
-                    <span className="text-3xl font-extrabold text-slate-900 dark:text-white leading-none block font-mono tabular-nums">
-                      {activeFilterTotal}
-                    </span>
-                    <span className="text-xs font-bold text-slate-600 dark:text-slate-400 mt-1 block">
-                      {driverOpChartFilter === 'all' ? 'إجمالي السائقين' : driverOpChartFilter}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className="w-full" style={{ height: nationalityChartHeight }} dir="ltr">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={displayedNationalityList}
-                      layout="vertical"
-                      margin={{ top: 4, right: 110, left: 8, bottom: 4 }}
-                      onClick={(state: any) => {
-                        if (state && state.activePayload && state.activePayload.length > 0) {
-                          const clickedName = state.activePayload[0].payload.nationality;
-                          setSelectedNationalityKey(selectedNationalityKey === clickedName ? null : clickedName);
-                        }
-                      }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#E2E8F0" opacity={0.6} />
-                      <XAxis
-                        type="number"
-                        domain={[0, 'dataMax']}
-                        ticks={nationalityXAxisTicks}
-                        allowDecimals={false}
-                        fontSize={12}
-                        fontWeight={700}
-                        tickLine={false}
-                        axisLine={false}
-                        stroke="#475569"
-                      />
-                      <YAxis
-                        dataKey="nationality"
-                        type="category"
-                        interval={0}
-                        tickLine={false}
-                        axisLine={false}
-                        width={140}
-                        tick={(tickProps: any) => {
-                          const { x, y, payload } = tickProps;
-                          const val = String(payload?.value || '');
-                          const item = displayedNationalityList.find(n => n.nationality === val);
-                          const flag = item?.flag || '🌐';
-                          return (
-                            <g transform={`translate(${x},${y})`}>
-                              <text x={-8} y={4} textAnchor="end" fontSize={14}>
-                                {flag}
-                              </text>
-                              <text x={-30} y={4} textAnchor="end" fontSize={12} fontWeight={700} fill="#334155">
-                                {val}
-                              </text>
-                            </g>
-                          );
-                        }}
-                      />
-                      <Tooltip
-                        formatter={(value: any, _name: any, item: any) => {
-                          const p = item.payload;
-                          return [
-                            `${value} سائق (${p.percentage.toFixed(1)}%) · مقيم: ${p.resident} · موسمي: ${p.seasonal}`,
-                            `${p.flag} ${p.nationality}`
-                          ];
-                        }}
-                        contentStyle={{
-                          borderRadius: '10px',
-                          border: '1px solid #E2E8F0',
-                          textAlign: 'right',
-                          direction: 'rtl',
-                          fontFamily: 'Tajawal, sans-serif'
-                        }}
-                        itemStyle={{ fontWeight: 700 }}
-                      />
-                      <Bar
-                        dataKey="count"
-                        radius={[0, 6, 6, 0]}
-                        barSize={24}
-                        className="cursor-pointer"
-                      >
-                        {displayedNationalityList.map((entry, index) => (
-                          <Cell
-                            key={`nat-bar-${index}`}
-                            fill={entry.color}
-                            style={{
-                              opacity: selectedNationalityKey && selectedNationalityKey !== entry.nationality ? 0.35 : 1,
-                              transition: 'opacity 0.2s ease-in-out'
-                            }}
-                          />
-                        ))}
-                        <LabelList
-                          dataKey="count"
-                          position="right"
-                          offset={8}
-                          formatter={(val: any) => {
-                            const num = Number(val) || 0;
-                            const pct = activeFilterTotal > 0 ? ((num / activeFilterTotal) * 100).toFixed(1) : '0.0';
-                            return `${num} (${pct}%)`;
-                          }}
-                          style={{ fontSize: 12, fontWeight: 800, fill: '#0f172a' }}
-                        />
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-
-            {/* Selected Nationality Breakdown Strip (only on click) */}
-            {selectedNationalityRecord && (
-              <div className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2 text-slate-700 dark:text-slate-200">
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    {selectedNationalityRecord.flag} {selectedNationalityRecord.nationality}:
-                  </span>
-                  <span className="font-mono tabular-nums">
-                    {selectedNationalityRecord.count} ({selectedNationalityRecord.percentage.toFixed(1)}%)
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>مقيم <strong className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">{selectedNationalityRecord.resident}</strong></span>
-                  <span aria-hidden="true">·</span>
-                  <span>موسمي <strong className="font-mono tabular-nums text-purple-700 dark:text-purple-400">{selectedNationalityRecord.seasonal}</strong></span>
-                  {selectedNationalityRecord.byOp && Object.entries(selectedNationalityRecord.byOp).map(([opName, opCount]) => (
-                    <React.Fragment key={opName}>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {opName} <strong className="font-mono tabular-nums text-primary dark:text-sky-400">{opCount}</strong>
-                      </span>
-                    </React.Fragment>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedNationalityKey(null)}
-                  className="text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  إغلاق التحديد
-                </button>
-              </div>
-            )}
-
-            {driverNationalityChartMode === 'bar' && currentNationalityList.length > 8 && (
-              <button
-                type="button"
-                onClick={() => setShowAllNationalities(prev => !prev)}
-                className="min-h-[38px] self-start px-4 py-1.5 rounded-lg border border-border bg-background hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-primary transition-colors cursor-pointer flex items-center gap-1.5"
-              >
-                {showAllNationalities ? (
-                  <>
-                    <ChevronUp className="w-4 h-4 shrink-0" />
-                    <span>عرض أقل</span>
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown className="w-4 h-4 shrink-0" />
-                    <span>عرض كل الجنسيات ({currentNationalityList.length})</span>
-                  </>
-                )}
-              </button>
-            )}
-          </div>
+              فتح صفحة المواقع الكاملة ←
+            </button>
+          )}
         </div>
-      )}
 
-      {/* ============================================================== */}
-      {/* Tab 3: الأسطول                                                  */}
-      {/* ============================================================== */}
-      {activeDashboardTab === 'fleet' && (
-        <div role="tabpanel" className="space-y-4">
-          {/* Sub-header */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs font-medium text-slate-600 dark:text-slate-400">
-              إجمالي الأسطول: <strong className="font-mono tabular-nums text-slate-900 dark:text-white">{totalBuses}</strong>
-              <span className="mx-2" aria-hidden="true">·</span>
-              جاهزة: <strong className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">{activeBusesCount}</strong>
-              <span className="mx-2" aria-hidden="true">·</span>
-              صيانة / متوقفة: <strong className="font-mono tabular-nums text-rose-700 dark:text-rose-400">{maintenanceBusesCount}</strong>
-            </div>
-            {onNavigateToFleet && (
-              <button
-                type="button"
-                onClick={onNavigateToFleet}
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-primary dark:text-sky-400 bg-surface hover:bg-slate-50 dark:hover:bg-slate-800 border border-border rounded-xl transition-colors cursor-pointer whitespace-nowrap"
-                title="فتح سجل وإدارة الأسطول بالكامل"
-              >
-                <span>فتح سجل الأسطول</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* 1. متوسط العمر & Fleet Age Metrics */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-surface p-5 rounded-xl border border-border flex flex-col justify-between gap-1.5">
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-400">متوسط عمر الأسطول</span>
-              <div className="text-xl sm:text-2xl font-black text-primary font-mono tabular-nums">
-                {fleetAgeStats.avgAge} سنوات{' '}
-                <span className="text-xs text-slate-600 dark:text-slate-400 font-bold">({fleetAgeStats.avgYear || '—'})</span>
-              </div>
-            </div>
-
-            <div className="bg-surface p-5 rounded-xl border border-border flex flex-col justify-between gap-1.5">
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-400">الشركة الأكثر انتشاراً</span>
-              <div className="text-xl sm:text-2xl font-black text-indigo-700 dark:text-indigo-300 truncate" title={fleetAgeStats.mostCommonBrand}>
-                {fleetAgeStats.mostCommonBrand}
-              </div>
-            </div>
-
-            <div className="bg-surface p-5 rounded-xl border border-border flex flex-col justify-between gap-1.5">
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-400">أحدث موديل</span>
-              <div className="text-xl sm:text-2xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
-                {fleetAgeStats.newest}
-              </div>
-            </div>
-
-            <div className="bg-surface p-5 rounded-xl border border-border flex flex-col justify-between gap-1.5">
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-400">أقدم موديل</span>
-              <div className="text-xl sm:text-2xl font-black text-orange-600 dark:text-orange-400 font-mono tabular-nums">
-                {fleetAgeStats.oldest}
-              </div>
-            </div>
-          </div>
-
-          {/* 2. سنوات الصنع + 3. الموديلات */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-            {/* Card A: الأسطول حسب سنة الصنع / الماركة */}
-            <div className="lg:col-span-7 bg-surface p-5 rounded-xl border border-border flex flex-col min-h-[430px]">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 border-b border-border pb-3">
-                <h4 className="text-sm font-bold flex items-center gap-2 text-slate-900 dark:text-white">
-                  <Calendar className="w-4 h-4 text-primary shrink-0" />
-                  <span>{chartTab === 'year' ? 'سنوات الصنع' : 'الشركة المصنعة'}</span>
-                </h4>
-                <div className="flex bg-background p-1 rounded-lg border border-border self-start sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={() => setChartTab('year')}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                      chartTab === 'year'
-                        ? 'bg-surface text-primary shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-text-main'
-                    }`}
-                  >
-                    سنة الصنع
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setChartTab('brand')}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                      chartTab === 'brand'
-                        ? 'bg-surface text-primary shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-text-main'
-                    }`}
-                  >
-                    الشركة المصنعة
-                  </button>
-                </div>
-              </div>
-
-              {chartTab === 'year' && (
-                <div className="flex flex-wrap items-center gap-4 mb-3 text-xs font-medium text-slate-600 dark:text-slate-300">
-                  <span className="inline-flex items-center gap-2">
-                    <span className="w-3 h-3 rounded-sm bg-[#f97316] shrink-0" />
-                    <span>2017 فأقدم</span>
-                  </span>
-                  <span className="inline-flex items-center gap-2">
-                    <span className="w-3 h-3 rounded-sm bg-[#2563eb] shrink-0" />
-                    <span>أحدث من 2017</span>
-                  </span>
-                </div>
-              )}
-
-              <div className="flex-1 min-h-[290px] relative" dir="ltr">
-                {chartTab === 'year' ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={modelData} margin={{ top: 28, right: 16, left: 8, bottom: 10 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" opacity={0.6} />
-                      <XAxis dataKey="year" fontSize={12} fontWeight={700} tickLine={false} axisLine={false} dy={8} stroke="#475569" />
-                      <YAxis fontSize={12} fontWeight={700} tickLine={false} axisLine={false} stroke="#475569" />
-                      <Tooltip
-                        cursor={{ fill: '#F8FAFC', radius: 6 }}
-                        contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', textAlign: 'right', direction: 'rtl' }}
-                        itemStyle={{ fontWeight: 700, color: '#2563eb' }}
-                        formatter={(val: any) => [`${val} حافلة`, 'العدد']}
-                      />
-                      <Bar dataKey="count" radius={[6, 6, 0, 0]} barSize={36}>
-                        {modelData.map((entry, index) => {
-                          const yearNum = Number(entry.year);
-                          const fillColor = !isNaN(yearNum) && yearNum <= 2017 ? '#f97316' : '#2563eb';
-                          return <Cell key={`cell-${index}`} fill={fillColor} />;
-                        })}
-                        <LabelList dataKey="count" position="top" offset={8} style={{ fontSize: 12, fontWeight: 800, fill: '#1e293b' }} />
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={manufacturerData} margin={{ top: 28, right: 16, left: 8, bottom: 10 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" opacity={0.6} />
-                      <XAxis dataKey="name" fontSize={12} fontWeight={700} tickLine={false} axisLine={false} dy={8} stroke="#475569" />
-                      <YAxis fontSize={12} fontWeight={700} tickLine={false} axisLine={false} stroke="#475569" />
-                      <Tooltip
-                        cursor={{ fill: '#F8FAFC', radius: 6 }}
-                        contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', textAlign: 'right', direction: 'rtl' }}
-                        itemStyle={{ fontWeight: 700, color: '#2563eb' }}
-                        formatter={(val: any) => [`${val} حافلة`, 'العدد']}
-                      />
-                      <Bar dataKey="count" fill="#2563eb" radius={[6, 6, 0, 0]} barSize={36}>
-                        {manufacturerData.map((_, index) => (
-                          <Cell key={`cell-brand-${index}`} fill={COLORS[(index + 1) % COLORS.length]} />
-                        ))}
-                        <LabelList dataKey="count" position="top" offset={8} style={{ fontSize: 12, fontWeight: 800, fill: '#1e293b' }} />
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            </div>
-
-            {/* Card B: الموديلات حسب الموقع */}
-            <div className="lg:col-span-5 bg-surface p-5 rounded-xl border border-border flex flex-col justify-between gap-4">
-              <div>
-                <div className="flex flex-col gap-3 mb-4 border-b border-border pb-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-sm font-bold flex items-center gap-2 text-slate-900 dark:text-white">
-                      <Calendar className="w-4 h-4 text-primary shrink-0" />
-                      <span>الموديلات</span>
-                    </h4>
-                    <span className="text-xs font-mono tabular-nums font-bold text-slate-600 dark:text-slate-300">
-                      {modelsInSelectedLocation.total} {modelsInSelectedLocation.total === 1 ? 'حافلة' : modelsInSelectedLocation.total === 2 ? 'حافلتان' : modelsInSelectedLocation.total <= 10 ? 'حافلات' : 'حافلة'}
-                    </span>
-                  </div>
-
-                  <div className="relative">
-                    <select
-                      value={modelLocationFilter}
-                      onChange={(e) => setModelLocationFilter(e.target.value)}
-                      className="w-full min-h-[40px] bg-background border border-border rounded-lg px-3.5 py-2 text-xs font-bold text-text-main focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors cursor-pointer appearance-none pl-9 pr-9"
-                    >
-                      <option value="all">جميع المواقع ({totalBuses} حافلة)</option>
-                      {availableLocationsForModels.map(loc => (
-                        <option key={loc.name} value={loc.name}>
-                          {loc.name} ({loc.count} حافلة)
-                        </option>
-                      ))}
-                    </select>
-                    <MapPin className="w-4 h-4 text-primary absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <ChevronDown className="w-4 h-4 text-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  </div>
-                </div>
-
-                <div className="space-y-2.5 max-h-[300px] overflow-y-auto pl-1 custom-scrollbar">
-                  {modelsInSelectedLocation.models.map((item, idx) => {
-                    const colors = ['#059669', '#3b82f6', '#8b5cf6', '#f59e0b', '#ec4899', '#06b6d4', '#64748b'];
-                    const itemColor = colors[idx % colors.length];
-
-                    return (
-                      <div key={item.model} className="p-3 bg-background rounded-lg border border-border/70">
-                        <div className="flex justify-between items-start mb-1.5 gap-2">
-                          <div className="min-w-0">
-                            <span className="text-xs font-bold text-slate-900 dark:text-white block">
-                              {item.isNumeric ? `موديل ${item.model}` : item.model}
-                            </span>
-                            {item.categories && item.categories.length > 0 && (
-                              <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                                {item.categories.join(' · ')}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums text-xs">
-                            <span className="font-bold text-slate-900 dark:text-white">{item.count}</span>
-                            <span className="text-slate-500 dark:text-slate-400">({item.percentage.toFixed(0)}%)</span>
-                          </div>
-                        </div>
-
-                        <div className="h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-all duration-300"
-                            style={{ width: `${item.percentage}%`, backgroundColor: itemColor }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  {modelsInSelectedLocation.models.length === 0 && (
-                    <div className="flex flex-col items-center justify-center p-8 text-slate-600 dark:text-slate-300 text-center">
-                      <Calendar className="w-8 h-8 mb-2 opacity-40 text-primary" />
-                      <p className="text-xs font-bold">لا توجد حافلات مسجلة في هذا الموقع</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <p className="text-[11px] text-slate-600 dark:text-slate-400 pt-2 border-t border-border/60">
-                الموقع المعروض: <strong className="text-slate-900 dark:text-white">{modelsInSelectedLocation.selectedLocationName}</strong> · استخدم زر «تصدير» بالأعلى لتنزيل ملف Excel.
+        <div className="bg-surface p-4 sm:p-5 rounded-xl border border-border space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-border pb-4">
+            <div className="min-w-0">
+              <h3 className="text-[15px] font-black text-slate-900 dark:text-white font-cairo">
+                توزيع الحافلات حسب المواقع الميدانية
+              </h3>
+              <p className="text-[13px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">
+                اضغط على أي موقع لعرض تفاصيل الحافلات المسجلة فيه
               </p>
             </div>
-          </div>
-        </div>
-      )}
 
-      {/* ============================================================== */}
-      {/* Tab 4: المواقع                                                  */}
-      {/* ============================================================== */}
-      {activeDashboardTab === 'locations' && (
-        <div role="tabpanel" className="space-y-4">
-          <div className="bg-surface p-5 rounded-xl border border-border">
-            <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 mb-4">
-              <div className="text-right">
-                <h4 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-primary shrink-0" />
-                  <span>توزيع الحافلات حسب الموقع</span>
-                </h4>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  إجمالي المواقع: <strong className="font-mono tabular-nums text-slate-900 dark:text-white">{locationData.length}</strong>
-                  {' · '}
-                  إجمالي الحافلات: <strong className="font-mono tabular-nums text-slate-900 dark:text-white">{totalBuses}</strong>
-                  {' · '}
-                  الأكثر نشاطاً: <strong className="text-slate-900 dark:text-white">{topLocation}</strong>
-                </p>
-              </div>
-            </div>
-
-            {/* Search, Sort & View Mode Panel */}
-            <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 mb-4 border-b border-border/60 pb-4">
-              <div className="relative flex-1 max-w-md">
-                <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 text-text-muted w-4 h-4" />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 sm:flex-none min-w-[180px]">
+                <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  placeholder="ابحث عن الموقع الميداني..."
                   value={locSearch}
                   onChange={(e) => setLocSearch(e.target.value)}
-                  className="w-full min-h-[40px] pr-10 pl-14 py-2 bg-background border border-border rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors text-right"
-                  dir="rtl"
+                  placeholder="ابحث عن موقع..."
+                  className="bg-background border border-border rounded-lg pr-9 pl-3 py-1.5 text-[13px] font-medium text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-primary/20 w-full sm:w-52"
                 />
-                {locSearch && (
-                  <button
-                    onClick={() => setLocSearch('')}
-                    className="absolute left-2 top-1/2 -translate-y-1/2 text-xs bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 py-1 px-2 rounded-md font-bold transition-colors cursor-pointer"
-                    type="button"
-                  >
-                    مسح
-                  </button>
-                )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5" dir="rtl">
-                <div className="inline-flex bg-background border border-border p-1 rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => setLocationViewMode('grid')}
-                    className={`min-h-[36px] py-1.5 px-3 rounded-md text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                      locationViewMode === 'grid'
-                        ? 'bg-surface text-primary shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-text-main'
-                    }`}
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                    <span>بطاقات</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLocationViewMode('barChart')}
-                    className={`min-h-[36px] py-1.5 px-3 rounded-md text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                      locationViewMode === 'barChart'
-                        ? 'bg-surface text-primary shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-text-main'
-                    }`}
-                  >
-                    <BarChart3 className="w-3.5 h-3.5" />
-                    <span>مخطط بياني</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLocationViewMode('pieChart')}
-                    className={`min-h-[36px] py-1.5 px-3 rounded-md text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                      locationViewMode === 'pieChart'
-                        ? 'bg-surface text-primary shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-text-main'
-                    }`}
-                  >
-                    <PieChartIcon className="w-3.5 h-3.5" />
-                    <span>مخطط دائري</span>
-                  </button>
-                </div>
+              <button
+                type="button"
+                onClick={() => setLocSort(prev => prev === 'value' ? 'name' : 'value')}
+                className="px-3 py-1.5 bg-background hover:bg-slate-100 dark:hover:bg-slate-800 border border-border rounded-lg text-[13px] font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowUpDown className="w-4 h-4" />
+                <span>{locSort === 'value' ? 'حسب العدد' : 'أبجدي'}</span>
+              </button>
 
-                {locationViewMode === 'grid' && (
-                  <div className="inline-flex bg-background border border-border p-1 rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => setLocSort('value')}
-                      className={`min-h-[36px] py-1.5 px-3 rounded-md text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                        locSort === 'value'
-                          ? 'bg-surface text-primary shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-text-main'
-                      }`}
-                    >
-                      <ArrowUpDown className="w-3.5 h-3.5" />
-                      <span>الأعلى</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLocSort('name')}
-                      className={`min-h-[36px] py-1.5 px-3 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                        locSort === 'name'
-                          ? 'bg-surface text-primary shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-text-main'
-                      }`}
-                    >
-                      <span>أبجدياً</span>
-                    </button>
-                  </div>
-                )}
+              <div className="flex items-center p-0.5 bg-background rounded-lg border border-border">
+                <button
+                  type="button"
+                  onClick={() => setLocationViewMode('grid')}
+                  className={`p-2 rounded-md cursor-pointer transition-colors ${locationViewMode === 'grid' ? 'bg-primary text-white' : 'text-slate-600 dark:text-slate-300'}`}
+                  title="شبكة بطاقات"
+                  aria-label="شبكة بطاقات"
+                >
+                  <LayoutGrid className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLocationViewMode('barChart')}
+                  className={`p-2 rounded-md cursor-pointer transition-colors ${locationViewMode === 'barChart' ? 'bg-primary text-white' : 'text-slate-600 dark:text-slate-300'}`}
+                  title="مخطط أعمدة"
+                  aria-label="مخطط أعمدة"
+                >
+                  <BarChart3 className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLocationViewMode('pieChart')}
+                  className={`p-2 rounded-md cursor-pointer transition-colors ${locationViewMode === 'pieChart' ? 'bg-primary text-white' : 'text-slate-600 dark:text-slate-300'}`}
+                  title="مخطط دائري"
+                  aria-label="مخطط دائري"
+                >
+                  <PieChartIcon className="w-4 h-4" />
+                </button>
               </div>
             </div>
-
-            {/* View Mode Content */}
-            {locationViewMode === 'barChart' ? (
-              <div className="h-[360px] w-full pt-2" dir="ltr">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={filteredLocationData.slice(0, 15)}
-                    margin={{ top: 24, right: 20, left: 10, bottom: 52 }}
-                    onClick={(state: any) => {
-                      if (state && state.activePayload && state.activePayload.length > 0) {
-                        const locName = state.activePayload[0].payload.name;
-                        setSelectedLocation(locName);
-                        setModalSearch('');
-                        setModalCategoryFilter('');
-                        setModalStatusFilter('');
-                      }
-                    }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" opacity={0.6} />
-                    <XAxis dataKey="name" fontSize={12} fontWeight={700} tickLine={false} axisLine={false} stroke="#475569" angle={-25} textAnchor="end" interval={0} />
-                    <YAxis fontSize={12} fontWeight={700} tickLine={false} axisLine={false} stroke="#475569" />
-                    <Tooltip
-                      cursor={{ fill: '#F8FAFC', radius: 6 }}
-                      contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', textAlign: 'right', direction: 'rtl' }}
-                      itemStyle={{ fontWeight: 700, color: '#059669' }}
-                      formatter={(val: any) => [`${val} حافلة`, 'العدد']}
-                    />
-                    <Bar dataKey="value" radius={[6, 6, 0, 0]} barSize={36} className="cursor-pointer">
-                      {filteredLocationData.map((_, index) => (
-                        <Cell key={`cell-loc-${index}`} fill={COLORS[index % COLORS.length]} />
-                      ))}
-                      <LabelList dataKey="value" position="top" offset={8} style={{ fontSize: 12, fontWeight: 800, fill: '#1e293b' }} />
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-                <p className="text-center text-xs text-slate-600 dark:text-slate-400 mt-2" dir="rtl">
-                  انقر على أي عمود لعرض قائمة الحافلات والسائقين في الموقع.
-                </p>
-              </div>
-            ) : locationViewMode === 'pieChart' ? (
-              <div className="min-h-[340px] w-full flex flex-col lg:flex-row items-center justify-around gap-6 pt-2" dir="rtl">
-                <div className="relative w-full lg:w-1/2 h-[300px] flex items-center justify-center">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={filteredLocationData.slice(0, 8)}
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={70}
-                        outerRadius={105}
-                        paddingAngle={2}
-                        dataKey="value"
-                      >
-                        {filteredLocationData.slice(0, 8).map((_, index) => (
-                          <Cell
-                            key={`cell-pie-loc-${index}`}
-                            fill={COLORS[index % COLORS.length]}
-                            className="outline-none cursor-pointer hover:opacity-80 transition-opacity"
-                            onClick={() => {
-                              const locName = filteredLocationData[index]?.name;
-                              if (locName) {
-                                setSelectedLocation(locName);
-                                setModalSearch('');
-                                setModalCategoryFilter('');
-                                setModalStatusFilter('');
-                              }
-                            }}
-                          />
-                        ))}
-                      </Pie>
-                      <Tooltip
-                        contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', textAlign: 'right', direction: 'rtl' }}
-                        itemStyle={{ fontWeight: 700 }}
-                        formatter={(val: any) => [`${val} حافلة`, 'العدد']}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
-                  <div className="absolute pointer-events-none text-center">
-                    <span className="text-3xl font-black text-slate-900 dark:text-white leading-none block font-mono tabular-nums">{totalBuses}</span>
-                    <span className="text-xs font-bold text-slate-600 dark:text-slate-400 mt-1 block">إجمالي الحافلات</span>
-                  </div>
-                </div>
-
-                <div className="w-full lg:w-1/2 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {filteredLocationData.slice(0, 8).map((loc, idx) => {
-                    const percentage = totalBuses > 0 ? (loc.value / totalBuses) * 100 : 0;
-                    return (
-                      <button
-                        type="button"
-                        key={loc.name}
-                        onClick={() => {
-                          setSelectedLocation(loc.name);
-                          setModalSearch('');
-                          setModalCategoryFilter('');
-                          setModalStatusFilter('');
-                        }}
-                        className="min-h-[42px] p-3 bg-background border border-border hover:border-primary/40 rounded-lg cursor-pointer transition-colors flex items-center justify-between group text-right"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: COLORS[idx % COLORS.length] }} />
-                          <span className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-primary transition-colors truncate max-w-[140px]" title={loc.name}>
-                            {loc.name}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums text-xs">
-                          <span className="font-bold text-slate-900 dark:text-white">{loc.value}</span>
-                          <span className="text-slate-500 dark:text-slate-400">({percentage.toFixed(0)}%)</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div dir="rtl" className="space-y-3">
-                {filteredLocationData.length === 0 ? (
-                  <EmptyState
-                    icon={MapPin}
-                    title="لا توجد مواقع مطابقة"
-                    description="جرّب تغيير الفلاتر أو كلمة البحث."
-                    actionLabel={locSearch ? 'مسح الفلاتر' : undefined}
-                    onAction={locSearch ? () => setLocSearch('') : undefined}
-                  />
-                ) : (
-                  <>
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-background rounded-lg border border-border/60 text-xs font-bold text-slate-600 dark:text-slate-400">
-                      <span>الموقع الميداني</span>
-                      <span>العدد · النسبة</span>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      {filteredLocationData.map((loc, idx) => {
-                        const displayName = normalizeBusLocation(loc.name);
-                        const percentage = totalBuses > 0 ? (loc.value / totalBuses) * 100 : 0;
-                        const barColor = COLORS[idx % COLORS.length];
-                        return (
-                          <button
-                            type="button"
-                            key={loc.name}
-                            onClick={() => {
-                              setSelectedLocation(loc.name);
-                              setModalSearch('');
-                              setModalCategoryFilter('');
-                              setModalStatusFilter('');
-                            }}
-                            className="min-h-[44px] w-full px-4 py-2.5 bg-background border border-border hover:border-primary/50 rounded-lg transition-colors flex items-center justify-between gap-3 text-right cursor-pointer group"
-                            title={`${displayName} — ${loc.value} حافلة (${percentage.toFixed(1)}%)`}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: barColor }} />
-                              <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white group-hover:text-primary transition-colors truncate">
-                                {displayName}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-3 shrink-0">
-                              <div className="w-20 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden hidden sm:block">
-                                <div
-                                  className="h-full rounded-full transition-all duration-300"
-                                  style={{ width: `${Math.min(100, percentage)}%`, backgroundColor: barColor }}
-                                />
-                              </div>
-                              <span className="text-xs font-bold text-slate-900 dark:text-white font-mono tabular-nums min-w-[2.25rem] text-left">
-                                {loc.value}
-                              </span>
-                              <span className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums min-w-[3.25rem] text-left">
-                                {percentage.toFixed(1)}%
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
           </div>
-        </div>
-      )}
 
-      {/* Compact Official Supervision Footer */}
-      <div className="px-4 py-3 bg-surface rounded-xl border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          {filteredLocationData.length === 0 ? (
+            <EmptyState
+              icon={MapPin}
+              title="لا توجد مواقع مطابقة"
+              description="جرّب مسح نص البحث لعرض جميع المواقع."
+            />
+          ) : locationViewMode === 'grid' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+              {filteredLocationData.map((loc, idx) => {
+                const pct = totalBuses > 0 ? (loc.value / totalBuses) * 100 : 0;
+                const locName = loc.name?.trim() || 'في الشركة';
+                const dotColor = COLORS[idx % COLORS.length];
+                return (
+                  <button
+                    key={locName}
+                    type="button"
+                    onClick={() => setSelectedLocation(locName)}
+                    className="p-4 rounded-xl bg-background border border-border hover:border-primary/50 text-right flex flex-col justify-between gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2 w-full">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: dotColor }} />
+                        <span className="text-[13px] font-bold text-slate-900 dark:text-white truncate">{locName}</span>
+                      </div>
+                      <span className="text-[13px] font-mono tabular-nums font-bold text-slate-600 dark:text-slate-300 shrink-0" dir="ltr">
+                        {pct.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between w-full">
+                      <span className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">
+                        {loc.value}
+                      </span>
+                      <span className="text-[13px] font-bold text-primary dark:text-sky-400">عرض الحافلات ←</span>
+                    </div>
+                    <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                      <div className="h-full rounded-full" style={{ width: `${Math.min(100, pct)}%`, backgroundColor: dotColor }} />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {locationViewMode === 'barChart' ? (
+                <div
+                  className="w-full min-w-0 overflow-hidden"
+                  style={{ height: `${Math.max(300, Math.min(filteredLocationData.length, 15) * 38)}px` }}
+                  dir="ltr"
+                >
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={filteredLocationData.slice(0, 15)}
+                      layout="vertical"
+                      margin={{ top: 5, right: 32, left: 10, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.2} horizontal={false} />
+                      <XAxis type="number" stroke="#64748b" fontSize={13} tickLine={false} axisLine={false} />
+                      <YAxis
+                        dataKey="name"
+                        type="category"
+                        width={110}
+                        stroke="#64748b"
+                        fontSize={13}
+                        fontWeight="bold"
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: 'var(--color-surface)',
+                          borderRadius: '10px',
+                          border: '1px solid var(--color-border)',
+                          fontSize: '13px',
+                          fontWeight: 'bold',
+                          color: 'var(--color-text-main)'
+                        }}
+                      />
+                      <Bar
+                        dataKey="value"
+                        radius={[0, 6, 6, 0]}
+                        maxBarSize={24}
+                        onClick={(data) => {
+                          if (data && data.name) setSelectedLocation(data.name);
+                        }}
+                        className="cursor-pointer"
+                      >
+                        {filteredLocationData.slice(0, 15).map((_, idx) => (
+                          <Cell key={idx} fill={COLORS[idx % COLORS.length]} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <>
+                  <div className="h-[340px] w-full min-w-0 overflow-hidden" dir="ltr">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={filteredLocationData.slice(0, 8)}
+                          dataKey="value"
+                          nameKey="name"
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={65}
+                          outerRadius={112}
+                          paddingAngle={2}
+                          onClick={(data) => {
+                            if (data && data.name) setSelectedLocation(data.name);
+                          }}
+                        >
+                          {filteredLocationData.slice(0, 8).map((_, idx) => (
+                            <Cell key={idx} fill={COLORS[idx % COLORS.length]} />
+                          ))}
+                        </Pie>
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: 'var(--color-surface)',
+                            borderRadius: '10px',
+                            border: '1px solid var(--color-border)',
+                            fontSize: '13px',
+                            fontWeight: 'bold',
+                            color: 'var(--color-text-main)'
+                          }}
+                        />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-3 border-t border-border">
+                    {filteredLocationData.slice(0, 12).map((loc, idx) => {
+                      const percentage = totalBuses > 0 ? (loc.value / totalBuses) * 100 : 0;
+                      return (
+                        <button
+                          key={loc.name}
+                          type="button"
+                          onClick={() => setSelectedLocation(loc.name)}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg hover:bg-background border border-transparent hover:border-border transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: COLORS[idx % COLORS.length] }} />
+                            <span className="text-[13px] font-bold text-slate-800 dark:text-slate-200 truncate">{loc.name}</span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[13px] font-bold text-slate-900 dark:text-white font-mono tabular-nums min-w-[2.25rem] text-left" dir="ltr">
+                              {loc.value}
+                            </span>
+                            <span className="text-[13px] text-slate-600 dark:text-slate-300 font-mono tabular-nums min-w-[3.25rem] text-left" dir="ltr">
+                              {percentage.toFixed(1)}%
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+
+      {/* 6. Compact Official Supervision Footer */}
+      <div className="px-4 py-1.5 xl:py-2 bg-surface rounded-xl border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[13px] shrink-0">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="font-bold text-slate-600 dark:text-slate-400">إشراف ومتابعة إدارة التشغيل:</span>
+          <span className="font-bold text-slate-600 dark:text-slate-300">إشراف ومتابعة إدارة التشغيل:</span>
           <span
-            className="text-base sm:text-lg text-primary font-bold tracking-normal select-none inline-block"
+            className="text-base text-primary dark:text-sky-400 font-bold tracking-normal select-none inline-block leading-tight"
             style={{ fontFamily: "'Aref Ruqaa', cursive" }}
             title="إشراف ومتابعة إدارة التشغيل: الاستاذ عبد الحميد سالمة"
           >
@@ -2396,9 +2689,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-2 self-end sm:self-auto">
-          <span className="font-bold text-slate-600 dark:text-slate-400">إعداد وتدقيق:</span>
+          <span className="font-bold text-slate-600 dark:text-slate-300">إعداد وتدقيق:</span>
           <span
-            className="text-base sm:text-lg text-primary font-bold tracking-normal select-none inline-block"
+            className="text-base text-primary dark:text-sky-400 font-bold tracking-normal select-none inline-block leading-tight"
             style={{ fontFamily: "'Aref Ruqaa', cursive" }}
             title="إعداد وتدقيق: أحمد عبد الجليل"
           >

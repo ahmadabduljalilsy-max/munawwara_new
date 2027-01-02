@@ -1,4 +1,4 @@
-import type { CompanyDriver, DriverResponse } from '../types';
+import type { Bus, CompanyDriver, DriverResponse } from '../types';
 
 /**
  * Normalizes bus or worker location so that empty, 'غير محدد', or '( غير محدد )' becomes 'في الشركة'
@@ -21,6 +21,59 @@ export const normalizeBusLocation = (loc?: string): string => {
     return 'في الشركة';
   }
   return trimmed;
+};
+
+/**
+ * Determines whether a bus is currently in maintenance or out of service.
+ */
+export const isBusInMaintenance = (technicalStatus?: string): boolean => {
+  const status = (technicalStatus || '').trim();
+  return status.includes('صيانة') || status.includes('متوقف') || status.includes('عطل');
+};
+
+/**
+ * Calculates technical readiness rate with one decimal place.
+ * Never rounds up to 100% when at least one bus is in maintenance.
+ */
+export const calculateReadinessRate = (totalBuses: number, maintenanceBuses: number): number => {
+  if (totalBuses <= 0) return 0;
+  const ready = Math.max(0, totalBuses - maintenanceBuses);
+  if (ready >= totalBuses) return 100;
+  const raw = (ready / totalBuses) * 100;
+  return Math.min(99.9, Math.round(raw * 10) / 10);
+};
+
+/**
+ * Formats technical readiness percentage consistently across Dashboard and Reports.
+ */
+export const formatReadinessRate = (rate: number): string => {
+  return rate >= 100 ? '100' : rate.toFixed(1);
+};
+
+/**
+ * Computes the single canonical location distribution from fleet buses.
+ * Used identically by both Dashboard and Operational Reports so location counts never diverge.
+ */
+export const getUnifiedBusLocationCounts = (buses: Bus[]): Record<string, number> => {
+  return buses.reduce<Record<string, number>>((acc, bus) => {
+    const loc = normalizeBusLocation(bus.location);
+    acc[loc] = (acc[loc] || 0) + 1;
+    return acc;
+  }, {});
+};
+
+export const getUnifiedBusLocations = (
+  buses: Bus[]
+): Array<{ name: string; count: number; percentage: number }> => {
+  const total = buses.length;
+  const counts = getUnifiedBusLocationCounts(buses);
+  return Object.entries(counts)
+    .map(([name, count]) => ({
+      name,
+      count,
+      percentage: total > 0 ? Math.round((count / total) * 100) : 0
+    }))
+    .sort((a, b) => b.count - a.count);
 };
 
 /**

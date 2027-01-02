@@ -28,6 +28,7 @@ import {
   generateOperationalReportDataset, 
   OperationalReportData 
 } from '../lib/operationalReportService';
+import { formatReadinessRate } from '../lib/locationUtils';
 
 interface AdministrativeReportsProps {
   buses: BusType[];
@@ -261,70 +262,74 @@ export const AdministrativeReports: React.FC<AdministrativeReportsProps> = ({
       </div>
 
       {/* Live Data Verification Bar (5 KPI Cards) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-1">
-          <div className="flex items-center justify-between text-text-muted">
-            <span className="text-xs font-bold">إجمالي الأسطول</span>
-            <div className="w-7 h-7 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 flex items-center justify-center">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-slate-700 dark:text-slate-300">
+            <span className="text-[13px] font-bold">إجمالي الأسطول</span>
+            <div className="w-7 h-7 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-sky-400 flex items-center justify-center shrink-0">
               <Bus className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-black text-primary font-mono">{reportData.fleet.totalBuses}</div>
-          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold block">
-            {reportData.fleet.activeCount} جاهزة للعمل ({reportData.fleet.readinessRate}%)
+          <div className="text-2xl font-black text-primary font-mono tabular-nums" dir="ltr">{reportData.fleet.totalBuses}</div>
+          <span className="text-[13px] text-emerald-700 dark:text-emerald-400 font-bold block leading-snug">
+            <span className="font-mono tabular-nums" dir="ltr">{reportData.fleet.activeCount}</span> جاهزة (<span className="font-mono tabular-nums" dir="ltr">{formatReadinessRate(reportData.fleet.readinessRate)}%</span>)
           </span>
         </div>
 
-        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-1">
-          <div className="flex items-center justify-between text-text-muted">
-            <span className="text-xs font-bold">السائقون الفعليون</span>
-            <div className="w-7 h-7 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center">
+        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-slate-700 dark:text-slate-300">
+            <span className="text-[13px] font-bold">السائقون الفعليون</span>
+            <div className="w-7 h-7 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
               <Users className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-black text-emerald-600 font-mono">{reportData.drivers.operationalTotal}</div>
-          <span className="text-[10px] text-text-muted block">
-            {reportData.drivers.activeCount} نشط متاح ({reportData.drivers.availabilityRate}%)
+          <div className="text-2xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums" dir="ltr">{reportData.drivers.operationalTotal}</div>
+          <span className="text-[13px] text-slate-700 dark:text-slate-300 block leading-snug">
+            <span className="font-mono tabular-nums font-bold" dir="ltr">{reportData.drivers.activeCount}</span> نشط (<span className="font-mono tabular-nums font-bold" dir="ltr">{reportData.drivers.availabilityRate}%</span>)
           </span>
         </div>
 
-        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-1">
-          <div className="flex items-center justify-between text-text-muted">
-            <span className="text-xs font-bold">مواقع العمل</span>
-            <div className="w-7 h-7 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 flex items-center justify-center">
+        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-slate-700 dark:text-slate-300">
+            <span className="text-[13px] font-bold">مواقع العمل</span>
+            <div className="w-7 h-7 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
               <MapPin className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-black text-amber-600 font-mono">{reportData.locations.totalLocations}</div>
-          <span className="text-[10px] text-text-muted truncate block">
-            تتصدرها: {reportData.fleet.locationDistribution[0]?.name || 'العاديات'}
+          <div className="text-2xl font-black text-amber-700 dark:text-amber-400 font-mono tabular-nums" dir="ltr">{reportData.locations.totalLocations}</div>
+          <span className="text-[13px] text-slate-700 dark:text-slate-300 truncate block leading-snug" title={reportData.fleet.locationDistribution[0]?.name}>
+            تتصدرها: {reportData.fleet.locationDistribution[0]?.name || 'في الشركة'}
           </span>
         </div>
 
-        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-1">
-          <div className="flex items-center justify-between text-text-muted">
-            <span className="text-xs font-bold">الجاهزية الفنية</span>
-            <div className="w-7 h-7 rounded-xl bg-teal-50 dark:bg-teal-950/40 text-teal-600 flex items-center justify-center">
+        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-slate-700 dark:text-slate-300">
+            <span className="text-[13px] font-bold">الجاهزية الفنية</span>
+            <div className="w-7 h-7 rounded-xl bg-teal-50 dark:bg-teal-950/40 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
               <Activity className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-black text-teal-600 font-mono">%{reportData.fleet.readinessRate}</div>
-          <span className="text-[10px] text-teal-700 dark:text-teal-400 font-bold block truncate">
-            {reportData.fleet.readinessRating}
+          <div className="text-2xl font-black text-teal-700 dark:text-teal-400 font-mono tabular-nums" dir="ltr">{formatReadinessRate(reportData.fleet.readinessRate)}%</div>
+          <span className="text-[13px] text-teal-800 dark:text-teal-300 font-bold block leading-snug">
+            <span className="font-mono tabular-nums" dir="ltr">{reportData.fleet.activeCount}</span> من <span className="font-mono tabular-nums" dir="ltr">{reportData.fleet.totalBuses}</span> · {reportData.fleet.maintenanceCount} بالصيانة
           </span>
         </div>
 
-        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-1 col-span-2 sm:col-span-1">
-          <div className="flex items-center justify-between text-text-muted">
-            <span className="text-xs font-bold">وثائق المتابعة</span>
-            <div className="w-7 h-7 rounded-xl bg-purple-50 dark:bg-purple-950/40 text-purple-600 flex items-center justify-center">
+        <div className="p-4 bg-surface rounded-2xl border border-border shadow-xs space-y-1.5 sm:col-span-2 lg:col-span-1">
+          <div className="flex items-center justify-between text-slate-700 dark:text-slate-300">
+            <span className="text-[13px] font-bold">وثائق المتابعة</span>
+            <div className="w-7 h-7 rounded-xl bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
               <ShieldCheck className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-black text-purple-600 font-mono">{reportData.documents.totalDocuments}</div>
-          <span className="text-[10px] text-text-muted block">
-            {reportData.documents.validCount} سارية | {reportData.documents.expiredCount + reportData.documents.expiringUrgentCount} للمتابعة
-          </span>
+          <div className="text-2xl font-black text-purple-700 dark:text-purple-400 font-mono tabular-nums" dir="ltr">{reportData.documents.totalDocuments}</div>
+          <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[13px] text-slate-700 dark:text-slate-300 pt-1 border-t border-border/60">
+            <span>سارية: <strong className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400" dir="ltr">{reportData.documents.validCount}</strong></span>
+            <span>قريبة: <strong className="font-mono tabular-nums text-amber-700 dark:text-amber-400" dir="ltr">{reportData.documents.expiringMediumCount}</strong></span>
+            <span>عاجلة: <strong className="font-mono tabular-nums text-orange-700 dark:text-orange-400" dir="ltr">{reportData.documents.expiringUrgentCount}</strong></span>
+            <span>منتهية: <strong className="font-mono tabular-nums text-rose-700 dark:text-rose-400" dir="ltr">{reportData.documents.expiredCount}</strong></span>
+            <span className="col-span-2">بدون تاريخ: <strong className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">{reportData.documents.missingDateCount}</strong></span>
+          </div>
         </div>
       </div>
 
@@ -411,10 +416,10 @@ export const AdministrativeReports: React.FC<AdministrativeReportsProps> = ({
               className="w-4.5 h-4.5 text-primary rounded-md border-border focus:ring-primary cursor-pointer accent-primary"
             />
             <div>
-              <span className="text-xs font-black text-text-main block">
+              <span className="text-[13px] font-black text-text-main block">
                 تضمين الجداول التفصيلية الموسعة (الملحق الكامل للأسطول والسائقين)
               </span>
-              <span className="text-[11px] text-text-muted block">
+              <span className="text-[13px] text-slate-600 dark:text-slate-300 block">
                 يشمل كشفاً كاملاً لجميع الحافلات ({reportData.sanitizedBuses.length} حافلة) وكافة السائقين ({reportData.sanitizedDrivers.length} سائقاً) بالحقول الإدارية المسموحة
               </span>
             </div>
@@ -479,10 +484,10 @@ export const AdministrativeReports: React.FC<AdministrativeReportsProps> = ({
                         className="w-4 h-4 mt-0.5 text-primary rounded border-border focus:ring-primary cursor-pointer accent-primary"
                       />
                       <div className="flex-1 min-w-0">
-                        <span className="text-[11px] font-black block leading-tight text-text-main truncate">
+                        <span className="text-[13px] font-bold block leading-tight text-text-main truncate">
                           {ch.id}. {ch.title}
                         </span>
-                        <span className="text-[10px] text-text-muted block mt-0.5">
+                        <span className="text-[13px] text-slate-600 dark:text-slate-300 block mt-0.5">
                           قسم {ch.category}
                         </span>
                       </div>
@@ -616,7 +621,7 @@ export const AdministrativeReports: React.FC<AdministrativeReportsProps> = ({
           </div>
         </div>
 
-        <div className="p-3 bg-blue-50/60 dark:bg-blue-950/30 rounded-xl border border-blue-200/60 dark:border-blue-900/40 text-[11px] text-blue-900 dark:text-blue-300 font-medium">
+        <div className="p-3 bg-blue-50/60 dark:bg-blue-950/30 rounded-xl border border-blue-200/60 dark:border-blue-900/40 text-[13px] text-blue-900 dark:text-blue-200 font-medium">
           ℹ ملاحظة: يتم إنشاء ملف Word (.docx) محلياً داخل المتصفح عبر مكتبة DOCX الأصلية بصيغة OpenXML القياسية المعتمدة من Microsoft Word، ولا يتم إرسال أي سجلات أو مستندات إلى أي خدمات سحابية خارجية طرف ثالث.
         </div>
       </div>

@@ -61,7 +61,6 @@ import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { CompanyDriverDetailsModal } from './CompanyDriverDetailsModal';
 import { DriverResponseLinkModal } from './DriverResponseLinkModal';
 import { DriverCardPrintModal } from './DriverCardPrintModal';
-import { downloadCompanyDriversTemplate, exportDriverResponsesToExcel } from '../lib/excelService';
 import { CompanyDriversSkeleton, useDelayedLoading } from './Skeleton';
 import { EmptyState } from './EmptyState';
 import { AnimatedNumber } from './AnimatedNumber';
@@ -506,7 +505,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
             <span className="text-xs text-text-muted">خاص بإدارة الشركة</span>
           </div>
           <h1 className="text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
-            <span>سائقين الشركة</span>
+            <span>سائقو الشركة</span>
             <span className="text-xs font-bold px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-text-muted rounded-full">
               {drivers.length} سائق
             </span>
@@ -580,7 +579,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                       type="button"
                       onClick={() => {
                         setIsMoreMenuOpen(false);
-                        downloadCompanyDriversTemplate();
+                        void import('../lib/excelService').then(m => m.downloadCompanyDriversTemplate());
                       }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors text-right cursor-pointer"
                     >
@@ -609,7 +608,7 @@ export const CompanyDriversList: React.FC<CompanyDriversListProps> = ({
                     type="button"
                     onClick={() => {
                       setIsMoreMenuOpen(false);
-                      exportDriverResponsesToExcel(driverResponses, 'ردود_وحركات_السائقين.xlsx', drivers);
+                      void import('../lib/excelService').then(m => m.exportDriverResponsesToExcel(driverResponses, 'ردود_وحركات_السائقين.xlsx', drivers));
                     }}
                     className="w-full flex items-center justify-between px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors text-right cursor-pointer"
                   >

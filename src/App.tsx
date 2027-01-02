@@ -29,9 +29,8 @@ import { db, auth, testConnection } from './lib/firebase';
 import { collection, onSnapshot, query, addDoc, updateDoc, deleteDoc, setDoc, doc, serverTimestamp, writeBatch, runTransaction } from 'firebase/firestore';
 import { handleFirestoreError, OperationType } from './lib/firestoreUtils';
 import { appendArchivedWorkDedup, buildArchivedWorkFromWorker, normalizeIsoDateString, validateWorkerTransfer } from './lib/salaryCalculator';
-import { parseExcel, parseWorkersExcel, exportToExcel, exportWorkersToExcel, exportSalariesToExcel, SalaryExportOptions, exportCompanyDriversToExcel, parseCompanyDriversExcel } from './lib/excelService';
+import type { SalaryExportOptions } from './lib/salaryExportHelpers';
 import { getGoogleSheetSettings, syncResponseToGoogleSheet } from './lib/googleSheetService';
-import { generatePdf } from './lib/pdfService';
 import {
   isDriverActiveInMonitoring,
   isDriverEndedInMonitoring,
@@ -968,6 +967,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      const { parseExcel } = await import('./lib/excelService');
       const data = await parseExcel(file);
       let added = 0;
       let updated = 0;
@@ -1016,6 +1016,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      const { parseWorkersExcel } = await import('./lib/excelService');
       const data = await parseWorkersExcel(file);
       let added = 0;
       let updated = 0;
@@ -1560,6 +1561,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      const { parseCompanyDriversExcel } = await import('./lib/excelService');
       const data = await parseCompanyDriversExcel(file, workers);
       let added = 0;
       let updated = 0;
@@ -1650,6 +1652,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
 
     // Wait for state to reflect in hidden element
     setTimeout(async () => {
+      const { generatePdf } = await import('./lib/pdfService');
       await generatePdf('pdf-report', `${title}.pdf`);
     }, 500);
   };
@@ -1675,6 +1678,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
     });
 
     setTimeout(async () => {
+      const { generatePdf } = await import('./lib/pdfService');
       await generatePdf('pdf-report', `${title}.pdf`);
     }, 500);
   };
@@ -1688,6 +1692,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
     });
 
     setTimeout(async () => {
+      const { generatePdf } = await import('./lib/pdfService');
       await generatePdf('pdf-report', config.fileName || `${config.title}.pdf`);
     }, 500);
   };
@@ -1752,7 +1757,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
               onDelete={isSuperAdmin ? handleDeleteBus : undefined}
               onDeleteAll={isSuperAdmin ? handleDeleteAllBuses : undefined}
               onImport={canEdit ? handleImportExcel : undefined}
-              onExport={(data) => exportToExcel(data)}
+              onExport={(data) => { void import('./lib/excelService').then(m => m.exportToExcel(data)); }}
               onGenerateFullPdf={(data) => handleGeneratePdf('تقرير أسطول الحافلات الشامل', data)}
               onGenerateFilteredPdf={(filtered) => handleGeneratePdf('تقرير أسطول الحافلات (بناءً على الفلترة)', filtered)}
               onGenerateBusPdf={(bus) => handleGeneratePdf(`تقرير تفصيلي للحافلة - ${bus.operationalNumber}`, [bus])}
@@ -1769,7 +1774,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
               onDeleteSalary={handleDeleteSalary}
               onBulkSalaryStatus={handleBulkSalaryStatus}
               onUndoBulkSalaryStatus={handleUndoBulkSalaryStatus}
-              onExportExcel={(data, options?: SalaryExportOptions) => exportSalariesToExcel(data, options)}
+              onExportExcel={(data, options?: SalaryExportOptions) => { void import('./lib/excelService').then(m => m.exportSalariesToExcel(data, options)); }}
               onGeneratePDF={handleGenerateSalaryPdf}
               onEditWorkerArchive={(targetWorker, historyId) => {
                 setEditingWorker(targetWorker);
@@ -1816,7 +1821,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
               onDeleteAll={handleDeleteAllCompanyDrivers}
               onStatusChange={handleUpdateCompanyDriverStatus}
               onImport={handleImportCompanyDriversExcel}
-              onExport={(data) => exportCompanyDriversToExcel(data, workers)}
+              onExport={(data) => { void import('./lib/excelService').then(m => m.exportCompanyDriversToExcel(data, workers)); }}
               onSyncWithMonitoring={handleSyncCompanyDriversWithMonitoring}
             />
           )}
@@ -1831,7 +1836,7 @@ function AppContent({ onOpenPublicResponsePage }: { onOpenPublicResponsePage?: (
               onDelete={isSuperAdmin ? handleDeleteWorker : undefined}
               onDeleteAll={isSuperAdmin ? handleDeleteAllWorkers : undefined}
               onImport={canEdit ? handleImportWorkersExcel : undefined}
-              onExportExcel={(data) => exportWorkersToExcel(data)}
+              onExportExcel={(data) => { void import('./lib/excelService').then(m => m.exportWorkersToExcel(data)); }}
               onExportPdf={(data) => handleGenerateWorkerPdf('تقرير الرقابة والمتابعة - العمال', data)}
               onRenumberWorkers={isSuperAdmin ? handleRenumberWorkers : undefined}
             />

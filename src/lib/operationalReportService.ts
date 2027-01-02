@@ -5,6 +5,13 @@ import {
   isDriverActiveInMonitoring, 
   isWorkerActiveInMonitoring 
 } from './driverUtils';
+import {
+  normalizeBusLocation,
+  isBusInMaintenance,
+  calculateReadinessRate,
+  formatReadinessRate,
+  getUnifiedBusLocations
+} from './locationUtils';
 
 export interface ReportVerificationAudit {
   timestamp: string;
@@ -168,20 +175,10 @@ export interface OperationalReportData {
 }
 
 /**
- * Normalizes location names to avoid duplicate spelling differences
+ * Canonical location normalizer shared with Dashboard.
  */
 export function normalizeLocation(loc?: string): string {
-  if (!loc || !loc.trim()) return 'المركز الرئيسي / غير محدد';
-  const clean = loc.trim();
-  if (clean.includes('العاديات') || clean.includes('عاديات')) return 'العاديات / الرياض';
-  if (clean.includes('محايل') || clean.includes('عسير')) return 'محايل عسير';
-  if (clean.includes('ينبع')) return 'ينبع';
-  if (clean.includes('القصيم') || clean.includes('بريدة') || clean.includes('عنيزة')) return 'القصيم';
-  if (clean.includes('مكة') || clean.includes('حرم')) return 'مكة المكرمة';
-  if (clean.includes('المدينة')) return 'المدينة المنورة';
-  if (clean.includes('ورشة') || clean.includes('صيانة')) return 'الورشة المركزية';
-  if (clean.includes('الرياض')) return 'الرياض';
-  return clean;
+  return normalizeBusLocation(loc);
 }
 
 /**
@@ -274,7 +271,7 @@ export function generateOperationalReportDataset(
 
   buses.forEach(b => {
     const rawStatus = (b.technicalStatus || 'جاهزة').trim();
-    const isMaintenance = rawStatus.includes('صيانة') || rawStatus.includes('متوقف') || rawStatus.includes('عطل');
+    const isMaintenance = isBusInMaintenance(rawStatus);
     if (isMaintenance) maintenanceBuses++;
     else activeBuses++;
 
@@ -289,11 +286,11 @@ export function generateOperationalReportDataset(
     const modelYear = (b.model || 'غير معروف').trim();
     busModelMap[modelYear] = (busModelMap[modelYear] || 0) + 1;
 
-    const loc = normalizeLocation(b.location);
+    const loc = normalizeBusLocation(b.location);
     busLocationMap[loc] = (busLocationMap[loc] || 0) + 1;
   });
 
-  const readinessRate = totalBuses > 0 ? Math.round(((totalBuses - maintenanceBuses) / totalBuses) * 100) : 100;
+  const readinessRate = calculateReadinessRate(totalBuses, maintenanceBuses);
   const readinessRating = readinessRate >= 95 ? 'ممتاز (جاهزية تشغيلية قصوى)' : readinessRate >= 85 ? 'جيد جداً (جاهزية عالية)' : 'يحتاج فحص وصيانة دورية';
 
   // Calculate Fleet Age
@@ -316,14 +313,8 @@ export function generateOperationalReportDataset(
     }
   });
 
-  // Bus Location Distribution
-  const locationDistribution = Object.entries(busLocationMap)
-    .map(([name, count]) => ({
-      name,
-      count,
-      percentage: totalBuses > 0 ? Math.round((count / totalBuses) * 100) : 0
-    }))
-    .sort((a, b) => b.count - a.count);
+  // Bus Location Distribution (unified with Dashboard)
+  const locationDistribution = getUnifiedBusLocations(buses);
 
   // Model Years Distribution
   const modelYearBreakdown = Object.entries(busModelMap)
@@ -435,6 +426,10 @@ export function generateOperationalReportDataset(
     }
 
     const end = new Date(w.endDate);
+    if (isNaN(end.getTime())) {
+      missingDateDocsCount++;
+      return;
+    }
     const diffTime = end.getTime() - now.getTime();
     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
 
@@ -484,27 +479,19 @@ export function generateOperationalReportDataset(
     ? Math.round(((validDocsCount + expiringMediumCount) / totalEvaluatedDocs) * 100) 
     : 100;
 
-  // 5. Work Locations Comprehensive Analytics
-  const allLocationNames = Array.from(new Set([
-    ...buses.map(b => normalizeLocation(b.location)),
-    ...companyDrivers.map(d => normalizeLocation(d.workplace)),
-    ...workers.map(w => normalizeLocation(w.workplace))
-  ])).filter(Boolean);
+  // 5. Work Locations Comprehensive Analytics (strictly unified with Dashboard bus locations)
+  const allLocationNames = locationDistribution.map(loc => loc.name);
 
   const locationAnalyticsList = allLocationNames.map(name => {
-    const locBuses = buses.filter(b => normalizeLocation(b.location) === name);
+    const locBuses = buses.filter(b => normalizeBusLocation(b.location) === name);
     const locDrivers = companyDrivers.filter(d => {
       if (d.driverClassification === 'خروج نهائي' || d.status === 'خروج نهائي' || d.status === 'مستبعد') return false;
-      return normalizeLocation(d.workplace) === name;
+      return normalizeBusLocation(d.workplace) === name;
     });
 
-    const readyBuses = locBuses.filter(b => {
-      const st = (b.technicalStatus || '').trim();
-      return !st.includes('صيانة') && !st.includes('متوقف') && !st.includes('عطل');
-    }).length;
-
-    const maintenanceCount = locBuses.length - readyBuses;
-    const rate = locBuses.length > 0 ? Math.round((readyBuses / locBuses.length) * 100) : 100;
+    const maintenanceCount = locBuses.filter(b => isBusInMaintenance(b.technicalStatus)).length;
+    const readyBuses = locBuses.length - maintenanceCount;
+    const rate = calculateReadinessRate(locBuses.length, maintenanceCount);
 
     let activityType = 'نقل عمال وتشغيل ميداني';
     if (name.includes('محايل') || name.includes('ينبع') || name.includes('القصيم')) {
@@ -580,7 +567,7 @@ export function generateOperationalReportDataset(
     : 98;
 
   const findings = [
-    `تم تسجيل جاهزية فنية عالية للأسطول بنسبة ${readinessRate}% بإجمالي ${activeBuses} حافلة جاهزة للعمل من أصل ${totalBuses} حافلة.`,
+    `تم تسجيل جاهزية فنية للأسطول بنسبة ${formatReadinessRate(readinessRate)}% بإجمالي ${activeBuses} حافلة جاهزة للعمل من أصل ${totalBuses} حافلة.`,
     `يبلغ إجمالي السائقين التشغيليين الفعليين ${operationalDriversCount} سائقاً بنسبة وفرة وجاهزية تبلغ ${availabilityRate}%.`,
     `تتوزع الحافلات عبر ${locationAnalyticsList.length} موقع عمل ميداني، وتتصدر "${locationDistribution[0]?.name || 'العاديات'}" الكثافة التشغيلية.`,
     `تظهر سجلات متابعة الوثائق وجود ${expiredDocsCount} وثيقة منتهية الصلاحية و ${expiringUrgentCount} وثيقة تتطلب التجديد الفوري خلال أقل من 30 يوماً.`,

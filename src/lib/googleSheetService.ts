@@ -6,7 +6,6 @@
 
 import { doc, getDoc, setDoc, collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from './firebase';
-import * as XLSX from 'xlsx';
 import type { DriverResponse, CompanyDriver } from '../types';
 
 export interface GoogleSheetSettings {
@@ -193,6 +192,7 @@ export async function fetchAndSyncGoogleSheetResponses(
     }
 
     const csvText = await res.text();
+    const XLSX = await import('xlsx');
     const wb = XLSX.read(csvText, { type: 'string' });
     const firstSheetName = wb.SheetNames[0];
     const ws = wb.Sheets[firstSheetName];

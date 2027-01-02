@@ -2,7 +2,7 @@ import React from 'react';
 import { Bus, Worker, SalaryRecord } from '../types';
 import { useLogo, DEFAULT_LOGO } from '../lib/LogoContext';
 import { normalizeBusLocation } from '../lib/locationUtils';
-import { getSalarySegmentDisplayBounds } from '../lib/excelService';
+import { getSalarySegmentDisplayBounds } from '../lib/salaryExportHelpers';
 
 interface ReportProps {
   title: string;

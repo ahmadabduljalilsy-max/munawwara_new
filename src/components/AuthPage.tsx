@@ -37,13 +37,13 @@ export const AuthPage: React.FC = () => {
       <div className="min-h-screen flex items-center justify-center bg-background" dir="rtl">
         <div className="flex flex-col items-center gap-6">
           <motion.div 
-            animate={{ scale: [1, 1.05, 1], opacity: [0.8, 1, 0.8] }}
+            animate={{ scale: [1, 1.04, 1], opacity: [0.85, 1, 0.85] }}
             transition={{ duration: 2, repeat: Infinity }}
-            className="w-28 h-28 bg-surface p-3 rounded-3xl shadow-xl border border-border flex items-center justify-center"
+            className="flex items-center justify-center"
           >
             <DmtcLogo size="lg" variant="full" />
           </motion.div>
-          <div className="text-xl font-black text-primary animate-pulse">جاري تحضير النظام...</div>
+          <div className="text-xl font-black text-primary">جاري تحضير النظام...</div>
         </div>
       </div>
     );
@@ -58,15 +58,14 @@ export const AuthPage: React.FC = () => {
           animate={{ opacity: 1, scale: 1 }}
           className="soft-panel p-10 max-w-md w-full text-center relative overflow-hidden shadow-2xl"
         >
-          <div className="w-28 h-28 bg-surface p-2 rounded-3xl flex items-center justify-center mx-auto mb-6 shadow-md border border-border relative z-10">
+          <div className="flex items-center justify-center mx-auto mb-6 relative z-10">
             <DmtcLogo size="lg" variant="full" />
           </div>
           <h1 className="text-2xl font-black text-text-main mb-3">الحساب قيد المراجعة</h1>
-          <p className="text-text-muted text-sm font-bold leading-relaxed mb-8">
+          <p className="text-slate-700 dark:text-slate-300 text-sm font-semibold leading-relaxed mb-8">
             شكراً لتسجيلك. حسابك حالياً بانتظار الاعتماد من قِبل إدارة التشغيل بشركة درة المنورة للنقليات.
           </p>
-          <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 flex items-center justify-center gap-3 text-amber-800 text-xs font-black shadow-2xs">
-            <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping" />
+          <div className="p-4 bg-amber-50 dark:bg-amber-950/40 rounded-2xl border border-amber-200 dark:border-amber-800 flex items-center justify-center gap-3 text-amber-800 dark:text-amber-300 text-[13px] font-bold shadow-2xs">
             حالة الحساب: {profile.role === 'pending' ? 'بانتظار موافقة الإدارة' : 'غير مفعل'}
           </div>
         </motion.div>
@@ -84,50 +83,50 @@ export const AuthPage: React.FC = () => {
           transition={{ duration: 0.5, ease: "easeOut" }}
           className="soft-panel p-8 md:p-12 w-full max-w-md shadow-2xl"
         >
-          <div className="mb-8 text-center md:text-right">
+          <div className="mb-7 text-center md:text-right">
             <div className="mb-4 flex justify-center md:justify-start">
               <DmtcLogo size="md" variant="full" />
             </div>
             <h3 className="text-2xl font-black text-text-main mt-2">تسجيل الدخول للمنظومة</h3>
-            <p className="text-xs font-bold text-text-muted mt-1">قسم التشغيل والرقابة الميدانية • نقل العمال</p>
+            <p className="text-[13px] font-semibold text-slate-600 dark:text-slate-300 mt-1.5">قسم التشغيل والرقابة الميدانية · نقل العمال</p>
           </div>
 
           <button 
             onClick={handleSignIn}
             disabled={localLoading}
-            className={`w-full flex items-center justify-center gap-3 py-3.5 px-6 soft-btn-primary font-black text-sm transition-all duration-300 transform active:scale-98 cursor-pointer
+            className={`w-full flex items-center justify-center gap-2.5 py-3.5 px-4 sm:px-6 soft-btn-primary font-black text-[13px] sm:text-sm whitespace-nowrap transition-all duration-300 transform active:scale-98 cursor-pointer
               ${localLoading ? 'opacity-70 cursor-not-allowed' : ''}
             `}
           >
             {localLoading ? (
-              <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+              <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin shrink-0" />
             ) : (
-              <div className="bg-white p-1 rounded-md shadow-2xs">
+              <div className="bg-white p-1 rounded-md shadow-2xs shrink-0">
                 <img src="https://www.google.com/favicon.ico" alt="Google" loading="lazy" decoding="async" className="w-4 h-4" />
               </div>
             )}
-            <span>
-              {localLoading ? 'جاري التحقق...' : 'تسجيل الدخول عبر البريد الإلكتروني'}
+            <span className="whitespace-nowrap">
+              {localLoading ? 'جاري التحقق...' : 'تسجيل الدخول عبر Google'}
             </span>
           </button>
 
           {error && (
-            <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-xl text-red-600 text-xs font-bold text-center">
+            <div className="mt-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl text-red-700 dark:text-red-300 text-[13px] font-bold text-center">
               {error}
             </div>
           )}
 
-          <div className="mt-8 p-4 bg-blue-50/60 dark:bg-slate-800/60 rounded-2xl border border-blue-100/80 dark:border-slate-700 flex flex-col gap-2">
-             <div className="flex items-center gap-2 text-primary font-black text-xs">
-                <ShieldCheck className="w-4 h-4" />
+          <div className="mt-7 p-4 bg-blue-50/70 dark:bg-slate-800/70 rounded-2xl border border-blue-100/90 dark:border-slate-700 flex flex-col gap-2">
+             <div className="flex items-center gap-2 text-primary font-black text-[13px]">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>دخول آمن وموثق - شركة درة المنورة للنقليات</span>
              </div>
-             <p className="text-[11px] text-text-muted leading-relaxed font-bold">
+             <p className="text-[13px] text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
                منظومة سحابية مخصصة لفريق الإشراف، المتابعة اللحظية لأسطول الحافلات، وجداول تشغيل الكوادر.
              </p>
           </div>
 
-          <div className="mt-6 text-center text-[11px] text-text-muted font-bold opacity-60">
+          <div className="mt-6 text-center text-[13px] text-slate-600 dark:text-slate-400 font-semibold">
             © {new Date().getFullYear()} شركة درة المنورة للنقليات DMTC. جميع الحقوق محفوظة.
           </div>
         </motion.div>
@@ -140,71 +139,66 @@ export const AuthPage: React.FC = () => {
         <div className="absolute bottom-0 left-0 w-96 h-96 bg-cyan-400/10 rounded-full blur-3xl pointer-events-none" />
 
         <div className="relative z-10 max-w-xl">
-          <div className="flex items-center gap-5 mb-8">
-            <div className="w-24 h-24 shrink-0 flex items-center justify-center">
-              <DmtcLogo size="sm" variant="full" />
-            </div>
-            <div>
-              <h2 className="text-3xl lg:text-4xl font-black text-text-main leading-tight">
-                شركة درة المنورة للنقليات
-              </h2>
-              <span className="text-xs font-black text-primary uppercase tracking-widest mt-1 block">
-                DURRAT AL-MUNAWWARAH TRANSPORT CO. (DMTC)
-              </span>
-            </div>
+          <div className="mb-7">
+            <h2 className="text-xl sm:text-2xl lg:text-[28px] font-black text-text-main leading-snug">
+              شركة درة المنورة للنقليات
+            </h2>
+            <span dir="ltr" className="text-[13px] font-bold text-primary tracking-wide mt-1.5 inline-block text-left">
+              Durrat Al-Munawwarah Transport Co. (DMTC)
+            </span>
           </div>
 
-          <p className="text-text-muted text-base font-bold leading-relaxed mb-8">
+          <p className="text-slate-700 dark:text-slate-300 text-base font-medium leading-relaxed mb-8">
             منظومة رقمية متقدمة مبنية على أحدث معايير المراقبة والتحكم اللحظي، تتيح إدارة شاملة لأسطول الحافلات والكوادر الميدانية ومسيرات الرواتب.
           </p>
 
           {/* Feature Highlights Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="soft-panel p-4 flex items-center gap-3.5 shadow-2xs">
-              <div className="w-10 h-10 rounded-xl bg-blue-50 text-primary flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-primary flex items-center justify-center shrink-0">
                 <Bus className="w-5 h-5" />
               </div>
               <div className="text-right">
-                <h4 className="text-xs font-black text-text-main">إدارة الأسطول</h4>
-                <p className="text-[10px] text-text-muted font-bold mt-0.5">جاهزية الحافلات وتوزيعها</p>
+                <h4 className="text-sm font-black text-text-main">إدارة الأسطول</h4>
+                <p className="text-[13px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">جاهزية الحافلات وتوزيعها</p>
               </div>
             </div>
 
             <div className="soft-panel p-4 flex items-center gap-3.5 shadow-2xs">
-              <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
                 <CheckCircle2 className="w-5 h-5" />
               </div>
               <div className="text-right">
-                <h4 className="text-xs font-black text-text-main">الرقابة والمتابعة</h4>
-                <p className="text-[10px] text-text-muted font-bold mt-0.5">سجل السائقين ومواقع العمل</p>
+                <h4 className="text-sm font-black text-text-main">الرقابة والمتابعة</h4>
+                <p className="text-[13px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">سجل السائقين ومواقع العمل</p>
               </div>
             </div>
 
             <div className="soft-panel p-4 flex items-center gap-3.5 shadow-2xs">
-              <div className="w-10 h-10 rounded-xl bg-purple-50 text-[#4A148C] flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-[#4A148C] dark:text-purple-300 flex items-center justify-center shrink-0">
                 <Activity className="w-5 h-5" />
               </div>
               <div className="text-right">
-                <h4 className="text-xs font-black text-text-main">مسيرات الرواتب</h4>
-                <p className="text-[10px] text-text-muted font-bold mt-0.5">حساب آلي وجبر الفواصل</p>
+                <h4 className="text-sm font-black text-text-main">مسيرات الرواتب</h4>
+                <p className="text-[13px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">حساب آلي وجبر الفواصل</p>
               </div>
             </div>
 
             <div className="soft-panel p-4 flex items-center gap-3.5 shadow-2xs">
-              <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
                 <MapPin className="w-5 h-5" />
               </div>
               <div className="text-right">
-                <h4 className="text-xs font-black text-text-main">تغطية جغرافية شاملة</h4>
-                <p className="text-[10px] text-text-muted font-bold mt-0.5">المدينة • الرياض • مكة</p>
+                <h4 className="text-sm font-black text-text-main">تغطية جغرافية شاملة</h4>
+                <p className="text-[13px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">مواقع تشغيل متعددة بالمملكة</p>
               </div>
             </div>
           </div>
         </div>
 
         <div className="relative z-10 mt-10 pt-4 border-t border-border/60">
-          <p className="text-text-muted text-xs font-bold">
-            قسم التشغيل ونقل العمال • شركة درة المنورة لنقل الحجاج والمعتمرين
+          <p className="text-slate-700 dark:text-slate-300 text-[13px] font-semibold">
+            قسم التشغيل ونقل العمال · شركة درة المنورة لنقل الحجاج والمعتمرين
           </p>
         </div>
       </div>

@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { Worker, SalaryRecord, CompanyDriver, SalarySegment, SalarySegmentWarning, BulkSalaryStatusTarget, BulkSalaryStatusUndoTarget } from '../types';
 import { normalizeBusLocation } from '../lib/locationUtils';
-import { getSalarySegmentDisplayBounds, SalaryExportScope, SalaryExportOptions, formatExportDateForFile, formatExportDateTimeForTitle } from '../lib/excelService';
+import { getSalarySegmentDisplayBounds, SalaryExportScope, SalaryExportOptions, formatExportDateForFile, formatExportDateTimeForTitle } from '../lib/salaryExportHelpers';
 import { useDebounce } from '../lib/useDebounce';
 import { useToast } from './ToastContext';
 import {
@@ -1653,27 +1653,28 @@ export const SalaryList: React.FC<SalaryListProps> = ({
 
         {/* Workplace Breakdown Badges */}
         {workplaceStats.length > 0 && (
-          <div className="p-3 bg-slate-100/60 border-b border-border flex items-center gap-2 overflow-x-auto">
-             <span className="text-xs font-black text-text-muted flex items-center gap-1 shrink-0">
-               <Briefcase className="w-3.5 h-3.5 text-primary" /> توزيع الرواتب حسب موقع العمل:
+          <div className="p-3 bg-slate-100/60 dark:bg-slate-800/50 border-b border-border flex flex-wrap items-center gap-2">
+             <span className="text-[13px] font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5 shrink-0">
+               <Briefcase className="w-4 h-4 text-primary" /> توزيع الرواتب حسب موقع العمل:
              </span>
-             <div className="flex items-center gap-2">
+             <div className="flex flex-wrap items-center gap-2">
                {workplaceStats.map(stat => {
                  const hasZeroBase = zeroBaseLocationsSet.has(stat.location);
                  return (
                    <div
                      key={stat.location}
                      title={hasZeroBase ? 'يوجد عامل واحد على الأقل براتب أساسي 0 في هذا الموقع' : undefined}
-                     className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs shadow-2xs shrink-0 border ${
+                     className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[13px] shadow-2xs shrink-0 border ${
                        hasZeroBase
-                         ? 'bg-amber-50 border-amber-400 text-amber-950'
+                         ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-700 text-amber-950 dark:text-amber-200'
                          : 'bg-surface border-border/80'
                      }`}
                    >
-                     <MapPin className={`w-3.5 h-3.5 ${hasZeroBase ? 'text-amber-600' : 'text-amber-600'}`} />
+                     <MapPin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                      <span className="font-black text-text-main">{stat.location}:</span>
-                     <span className="font-mono font-bold text-primary">{stat.total.toLocaleString('en-US')} ريال</span>
-                     <span className="text-xs text-text-muted">({stat.count} سائق)</span>
+                     <span className="font-mono font-bold text-primary tabular-nums" dir="ltr">{stat.total.toLocaleString('en-US')}</span>
+                     <span className="font-bold text-primary">ريال</span>
+                     <span className="text-[13px] text-slate-600 dark:text-slate-300">({stat.count} سائق)</span>
                      {hasZeroBase && (
                        <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
                      )}

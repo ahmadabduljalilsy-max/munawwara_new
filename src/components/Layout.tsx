@@ -103,9 +103,9 @@ export const Layout: React.FC<{
     menuItems.push({ id: 'monitoring', label: 'الرقابة والمتابعة', icon: ShieldCheck, desc: 'توزيع السائقين والمواقع', iconBg: 'bg-cyan-50 dark:bg-cyan-900/40 text-cyan-600' });
 
     // ONLY Super Admin can view Company Drivers, Salaries, and Admin Panel
-    // Read-only is strictly forbidden from: سائقين الشركة - سلم الرواتب - إدارة النظام
+    // Read-only is strictly forbidden from: سائقو الشركة - سلم الرواتب - إدارة النظام
     if (isSuperAdmin) {
-      menuItems.push({ id: 'drivers', label: 'سائقين الشركة', icon: UserCheck, desc: 'سجل وتصنيف وردود السائقين', iconBg: 'bg-emerald-50 dark:bg-emerald-900/40 text-emerald-600' });
+      menuItems.push({ id: 'drivers', label: 'سائقو الشركة', icon: UserCheck, desc: 'سجل وتصنيف وردود السائقين', iconBg: 'bg-emerald-50 dark:bg-emerald-900/40 text-emerald-600' });
       menuItems.push({ id: 'reports', label: 'التقارير التشغيلية', icon: FileText, desc: 'تصدير تقرير Word (مدير النظام فقط)', iconBg: 'bg-teal-50 dark:bg-teal-900/40 text-teal-600' });
       menuItems.push({ id: 'salaries', label: 'سلم الرواتب', icon: CircleDollarSign, desc: 'مسيرات الرواتب والمستحقات', iconBg: 'bg-purple-50 dark:bg-purple-900/40 text-purple-600' });
       menuItems.push({ id: 'admin', label: 'إدارة النظام', icon: Settings, desc: 'المستخدمين والصلاحيات', iconBg: 'bg-indigo-50 dark:bg-indigo-900/40 text-indigo-600' });
@@ -150,7 +150,7 @@ export const Layout: React.FC<{
       {/* Desktop Sidebar (64px Icon Rail by default, expandable and saved in localStorage; hidden on mobile <768px) */}
       <aside className={`
         hidden md:flex sticky top-0 start-0 h-screen shrink-0 bg-surface text-text-main border-e border-border z-[70] transition-all duration-300 ease-in-out
-        ${isSidebarExpanded ? 'w-64' : 'w-16'}
+        ${isSidebarExpanded ? 'w-72' : 'w-16'}
         flex-col justify-between shadow-xs
       `}>
         {/* Brand Header with DMTC Logo + Expand/Collapse Button */}
@@ -189,7 +189,7 @@ export const Layout: React.FC<{
         <nav className={`flex-1 flex flex-col gap-2 overflow-y-auto custom-scrollbar ${isSidebarExpanded ? 'px-3 py-4' : 'px-1.5 py-3 items-center'}`}>
           {isSidebarExpanded && (
             <div className="px-3 pb-1">
-              <span className="text-[10px] font-black uppercase tracking-wider text-text-muted">أقسام المنصة</span>
+              <span className="text-[13px] font-bold text-slate-700 dark:text-slate-300">أقسام المنصة</span>
             </div>
           )}
           {menuItems.map((item) => {
@@ -243,10 +243,10 @@ export const Layout: React.FC<{
                       }`}>
                         <item.icon className="w-4 h-4" />
                       </div>
-                      <div className="text-right">
-                        <span className="text-xs block leading-tight">{item.label}</span>
-                        <span className={`text-[10px] block transition-opacity mt-0.5 ${
-                          isActive ? 'text-primary/80 font-bold' : 'text-text-muted/70 group-hover:text-text-muted font-normal'
+                      <div className="text-right min-w-0">
+                        <span className="text-sm block leading-tight font-bold">{item.label}</span>
+                        <span className={`text-[13px] block leading-snug mt-0.5 ${
+                          isActive ? 'text-primary/90 font-semibold' : 'text-slate-600 dark:text-slate-300 font-medium'
                         }`}>
                           {item.desc}
                         </span>
@@ -297,21 +297,18 @@ export const Layout: React.FC<{
                   )}
                </div>
                <div className="flex flex-col min-w-0 flex-1 text-right">
-                  <span className="font-black text-xs text-text-main truncate leading-tight">{profile?.displayName || 'المستخدم'}</span>
-                  <span className="text-[10px] text-text-muted font-bold tracking-tight flex items-center gap-1 mt-0.5">
+                  <span className="font-black text-[13px] text-text-main truncate leading-tight">{profile?.displayName || 'المستخدم'}</span>
+                  <span className="text-[13px] text-slate-600 dark:text-slate-300 font-semibold flex items-center gap-1 mt-0.5">
                     {profile?.role === 'admin' ? (
-                      <span className="text-primary font-black flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 bg-primary rounded-full" />
+                      <span className="text-primary font-bold flex items-center gap-1">
                         مدير النظام
                       </span>
                     ) : (profile?.role === 'bus_supervisor' || profile?.role === 'inspector' || profile?.role === 'supervisor' || profile?.role === 'operator') ? (
-                      <span className="text-purple-600 dark:text-purple-400 font-bold flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 bg-purple-500 rounded-full" />
+                      <span className="text-purple-700 dark:text-purple-300 font-bold flex items-center gap-1">
                         مشرف نقل الحافلات
                       </span>
                     ) : (
-                      <span className="text-amber-600 dark:text-amber-400 flex items-center gap-1 font-bold">
-                        <span className="w-1.5 h-1.5 bg-amber-500 rounded-full animate-pulse" />
+                      <span className="text-amber-700 dark:text-amber-300 flex items-center gap-1 font-bold">
                         وضع قراءة فقط
                       </span>
                     )}
@@ -382,14 +379,14 @@ export const Layout: React.FC<{
              <div className="flex flex-col text-right">
                 <h2 className="text-sm font-black text-text-main tracking-tight flex items-center gap-2">
                   <span className="text-primary font-black">{menuItems.find(i => i.id === activeTab)?.label || 'الرئيسية'}</span>
-                  <span className="text-xs font-normal text-slate-300">/</span>
-                  <span className="text-xs font-bold text-text-muted">{menuItems.find(i => i.id === activeTab)?.desc || ''}</span>
+                  <span className="text-[13px] font-normal text-slate-400 dark:text-slate-500">/</span>
+                  <span className="text-[13px] font-semibold text-slate-700 dark:text-slate-300">{menuItems.find(i => i.id === activeTab)?.desc || ''}</span>
                 </h2>
              </div>
              
              {/* Live Saudi Date display */}
-             <div className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 bg-blue-50/60 dark:bg-slate-800/60 rounded-xl border border-blue-100/80 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-300 shadow-2xs">
-                <Calendar className="w-3.5 h-3.5 text-primary" />
+             <div className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 bg-blue-50/60 dark:bg-slate-800/60 rounded-xl border border-blue-100/80 dark:border-slate-700 text-[13px] font-semibold text-slate-700 dark:text-slate-200 shadow-2xs">
+                <Calendar className="w-4 h-4 text-primary" />
                 <span>{todayFormatted}</span>
              </div>
           </div>
@@ -476,8 +473,8 @@ export const Layout: React.FC<{
                )}
 
                <div className="text-right flex flex-col">
-                  <span className="font-black text-xs leading-tight text-text-main">{profile?.displayName || 'المستخدم'}</span>
-                  <span className="text-[10px] text-text-muted font-bold">{profile?.email || 'مشرف العمليات'}</span>
+                  <span className="font-black text-[13px] leading-tight text-text-main">{profile?.displayName || 'المستخدم'}</span>
+                  <span dir="ltr" className="text-[13px] text-slate-600 dark:text-slate-300 font-medium text-right">{profile?.email || 'مشرف العمليات'}</span>
                </div>
                
                <div className="w-9 h-9 rounded-xl bg-blue-100 dark:bg-blue-950/50 flex items-center justify-center text-primary font-black border border-blue-200/80 dark:border-blue-800/40 overflow-hidden shadow-2xs">
@@ -617,9 +614,9 @@ export const Layout: React.FC<{
                             <item.icon className="w-4 h-4" />
                           </div>
                           <div className="text-right">
-                            <span className="text-xs block leading-tight">{item.label}</span>
-                            <span className={`text-[10px] block mt-0.5 ${
-                              isActive ? 'text-primary/80 font-bold' : 'text-text-muted/70 font-normal'
+                            <span className="text-sm block leading-tight font-bold">{item.label}</span>
+                            <span className={`text-[13px] block mt-0.5 ${
+                              isActive ? 'text-primary/90 font-semibold' : 'text-slate-600 dark:text-slate-300 font-medium'
                             }`}>
                               {item.desc}
                             </span>
@@ -643,8 +640,8 @@ export const Layout: React.FC<{
                     )}
                   </div>
                   <div className="flex flex-col min-w-0 flex-1 text-right">
-                    <span className="font-black text-xs text-text-main truncate leading-tight">{profile?.displayName || 'المستخدم'}</span>
-                    <span className="text-[10px] text-text-muted font-bold mt-0.5">
+                    <span className="font-black text-[13px] text-text-main truncate leading-tight">{profile?.displayName || 'المستخدم'}</span>
+                    <span className="text-[13px] text-slate-600 dark:text-slate-300 font-semibold mt-0.5">
                       {profile?.role === 'admin'
                         ? 'مدير النظام'
                         : (profile?.role === 'bus_supervisor' || profile?.role === 'inspector' || profile?.role === 'supervisor' || profile?.role === 'operator')
